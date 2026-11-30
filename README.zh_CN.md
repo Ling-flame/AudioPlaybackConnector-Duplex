@@ -1,17 +1,25 @@
-# AudioPlaybackConnector
-[English](https://github.com/ysc3839/AudioPlaybackConnector/blob/master/README.md) | **简体中文**
+# AudioPlaybackConnector Duplex
 
-Windows 10 2004+ 蓝牙音频接收 (A2DP Sink) 连接工具。
+通过蓝牙在电脑上听手机，或在安卓手机上听电脑。项目包含 Windows 托盘程序和安卓接收端，反向播放使用蓝牙经典协议 RFCOMM，两台设备可以离线使用。
 
-微软在 Windows 10 2004 加入了蓝牙 A2DP Sink 支持。但是需要第三方软件来管理连接。\
-已经有了一个可以实现此功能的 app。但是它不可以隐藏到通知区域，而且不开源。\
-所以我写了这个 app，提供一个简单的，现代且开源的替代品。
+[下载发布版](https://github.com/Ling-flame/AudioPlaybackConnector-Duplex/releases) · [构建方法与传输协议](README.md#build)
 
-# 预览
-![预览](https://cdn.jsdelivr.net/gh/ysc3839/AudioPlaybackConnector@master/AudioPlaybackConnector.gif)
+## 电脑声音传到手机
 
-# 使用方法
-* 从 [releases](https://github.com/ysc3839/AudioPlaybackConnector/releases) 下载并运行 AudioPlaybackConnector。
-* 在系统蓝牙设置中添加蓝牙设备。你可以右键点击通知区域的 AudioPlaybackConnector 图标然后选择“蓝牙设置”。
-* 点击 AudioPlaybackConnector 图标然后选择想要连接的设备。
-* 尽情享受吧！
+1. 在系统蓝牙设置中配对。电脑运行 **AudioPlaybackConnector64.exe**，手机安装并打开 **APC-Receiver.apk**。支持 Windows 10 2004 及以上的 x64 电脑和 Android 8 及以上的手机。
+2. 手机允许“附近设备”，选中已配对的电脑，点 **开始接收**。
+3. 右键电脑托盘图标，点 **将电脑声音发送到安卓手机**，选择手机，然后在电脑上播放音乐。手机只接收所选电脑的连接。
+4. 结束时点击托盘的 **停止向手机发送声音** 或手机的 **停止**。手机等待期间如遇蓝牙中断，可在电脑端重新发起发送。
+
+程序转发开始发送时的 Windows 默认多媒体输出，电脑本地继续正常播放。更换电脑输出设备后，请停止再发送。如果此前手机正在向这台电脑播放，请先在托盘中断开原方向，并将手机的媒体输出切回手机或接在手机上的耳机。
+
+## 手机声音传到电脑
+
+左键点击托盘图标，选择已配对的手机。此方向使用 Windows 的 A2DP 接收功能，手机无需安装接收端。项目保留了断线重试和针对重连无声的音频会话恢复。
+
+## 从源码构建
+
+- **Windows**：安装 Visual Studio C++ 桌面工作负载、Windows SDK 10.0.22621 或更高版本及 Python 3。在 x64 Developer PowerShell 中执行 `.\build-windows.ps1`，产物在 `build/AudioPlaybackConnector64.exe`。
+- **Android**：设置 JDK 17 的 `JAVA_HOME` 和 Android SDK 的 `ANDROID_HOME`，安装 API 35 与 Build Tools 35.0.0，运行 `python android/build.py`。结果为未签名 APK，使用自有密钥签名后安装。签名命令见英文构建说明。
+
+原始托盘程序和音频会话恢复代码的作者与许可证见 [英文说明](README.md#license-and-credits)。

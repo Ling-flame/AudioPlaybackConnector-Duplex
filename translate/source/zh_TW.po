@@ -69,3 +69,9 @@ msgstr "未知錯誤"
 #: AudioPlaybackConnector.cpp:362
 msgid "Connected"
 msgstr "已連線"
+
+msgid "Send PC audio to Android"
+msgstr "將電腦聲音傳送到 Android 手機"
+
+msgid "Stop sending PC audio"
+msgstr "停止傳送電腦聲音"

@@ -53,9 +53,10 @@ void SaveSettings()
 		jsonObj.Insert(L"reconnect", JsonValue::CreateBooleanValue(g_reconnect));
 
 		JsonArray lastDevices;
-		for (const auto& i : g_audioPlaybackConnections)
+		if (g_reconnect)
 		{
-			lastDevices.Append(JsonValue::CreateStringValue(i.first));
+			for (const auto& entry : g_audioPlaybackConnections)
+				lastDevices.Append(JsonValue::CreateStringValue(entry.first));
 		}
 		jsonObj.Insert(L"lastDevices", lastDevices);
 

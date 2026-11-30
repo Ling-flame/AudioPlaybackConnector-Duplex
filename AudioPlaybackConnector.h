@@ -1,5 +1,11 @@
 #pragma once
 
+#include "capture/AudioStreamPlatform.hpp"
+#include <functional>
+#include <mutex>
+#include <deque>
+#include <coroutine>
+
 #include "resource.h"
 
 using namespace winrt::Windows::Data::Json;
@@ -22,7 +28,26 @@ Flyout g_xamlFlyout = nullptr;
 MenuFlyout g_xamlMenu = nullptr;
 FocusState g_menuFocusState = FocusState::Unfocused;
 DevicePicker g_devicePicker = nullptr;
-std::unordered_map<std::wstring, std::pair<DeviceInformation, AudioPlaybackConnection>> g_audioPlaybackConnections;
+struct PlaybackSession
+{
+	DeviceInformation device{ nullptr };
+	AudioPlaybackConnection connection{ nullptr };
+	bool opening = false;
+	bool wasOpened = false;
+	std::unique_ptr<apc::audio::AudioStreamPlatform> capture;
+	bool captureMuted = false;
+	void RestoreCapture(std::wstring const& id)
+	{
+		if (captureMuted && capture && capture->SetSessionMute(id, false))
+			captureMuted = false;
+	}
+};
+using Session = std::shared_ptr<PlaybackSession>;
+DWORD g_windowThread;
+constexpr UINT WM_PLAYBACK_WORK = WM_APP + 3;
+std::mutex g_workMutex;
+std::deque<std::function<void()>> g_work;
+std::unordered_map<std::wstring, Session> g_audioPlaybackConnections;
 HICON g_hIconLight = nullptr;
 HICON g_hIconDark = nullptr;
 NOTIFYICONDATAW g_nid = {

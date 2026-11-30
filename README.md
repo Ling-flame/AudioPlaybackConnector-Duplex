@@ -1,17 +1,31 @@
-# AudioPlaybackConnector
-**English** | [简体中文](https://github.com/ysc3839/AudioPlaybackConnector/blob/master/README.zh_CN.md)
+# AudioPlaybackConnector Duplex
 
-Bluetooth audio playback (A2DP Sink) connector for Windows 10 2004+.
+Play your phone on your Windows PC, or listen to your PC on an Android phone over Bluetooth. The Windows tray app and the Android receiver are both included in this repository. Reverse playback uses a paired Bluetooth Classic RFCOMM connection. It works offline and needs no microphone permission, virtual sound card or root access.
 
-Microsoft added Bluetooth A2DP Sink to Windows 10 2004. However, a third-party app is required to manage connection.\
-There is already an app can do this job. However it can't hide to notification area and it's not open-source.\
-So I write this app, provide a simple, modern and open-source alternative.
+[简体中文](README.zh_CN.md) · [Download a release](https://github.com/Ling-flame/AudioPlaybackConnector-Duplex/releases)
 
-# Preview
-![Preview](https://cdn.jsdelivr.net/gh/ysc3839/AudioPlaybackConnector@master/AudioPlaybackConnector.gif)
+## PC → Android
 
-# Usage
-* Download and run AudioPlaybackConnector from [releases](https://github.com/ysc3839/AudioPlaybackConnector/releases).
-* Add a bluetooth device in system bluetooth settings. You can right click AudioPlaybackConnector icon in notification area and select "Bluetooth Settings".
-* Click AudioPlaybackConnector icon and select the device you want to connect.
-* Enjoy!
+1. Pair the PC and phone in Bluetooth settings. Install **APC-Receiver.apk** on Android 8 or newer and run **AudioPlaybackConnector64.exe** on Windows 10 version 2004 or newer (x64).
+2. On the phone, open **APC Receiver**, grant Nearby Devices access if prompted, select the paired computer and tap **Listen**.
+3. Right-click the Windows tray icon, choose **Send PC audio to Android** and select the paired phone. Play audio on the computer. The mobile receiver accepts only the computer you selected.
+4. Use **Stop sending PC audio** in the tray or **Stop** on the phone to end playback. If the Bluetooth link drops, leave the phone listening and select **Send PC audio to Android** again.
+
+This mirrors the Windows default multimedia output selected at the start of the stream. Windows continues normal local playback. After switching the Windows output device, stop and start sending again. If you previously used the same phone as a Bluetooth source for the PC, disconnect that playback direction in the tray and select a local media output on the phone before reversing direction.
+
+## Phone → PC
+
+Pair the source, left-click the tray icon and select it. This direction uses Windows' native A2DP sink and works without the Android receiver. It includes connection retry and targeted recovery for a silent phone capture session.
+
+## Build
+
+* **Windows x64** — Install Visual Studio 2022 or newer with the C++ desktop workload, Windows SDK 10.0.22621 or newer, and Python 3. Use an **x64 Developer PowerShell** and run `.\build-windows.ps1`. The executable is written to `build/AudioPlaybackConnector64.exe`. The script downloads a hash-pinned Microsoft WIL header package at build time.
+* **Android** — Set `JAVA_HOME` to a JDK 17 installation and `ANDROID_HOME` to an Android SDK containing `platforms;android-35` and `build-tools;35.0.0`. Run `python android/build.py`. Sign `android/build/APC-Receiver-unsigned.apk` with Android SDK `apksigner sign --ks YOUR_KEYSTORE --out APC-Receiver.apk android/build/APC-Receiver-unsigned.apk` and check it with `apksigner verify --verbose APC-Receiver.apk`. Subsequent releases of the same Android app must use the same signing identity.
+
+## Audio transport
+
+Windows captures the selected output through WASAPI loopback and uses the system audio engine to convert it to 32 kHz stereo. The sender connects to the receiver's authenticated RFCOMM service, UUID `f02058d3-c548-47d4-8bff-c66935eaa723`. A stream starts with the four ASCII bytes `APC1`, followed by interleaved left/right G.711 μ-law samples (one byte per channel, 512 kbit/s). The Android app decodes to PCM and plays through AudioTrack. Bluetooth throughput, Android buffering and the output device affect latency. This protocol mirrors system audio rather than registering the phone as a Windows playback endpoint.
+
+## License and credits
+
+Forked from [ysc3839/AudioPlaybackConnector](https://github.com/ysc3839/AudioPlaybackConnector). The capture recovery implementation in `capture/` is adapted from [AudioPlaybackConnector2](https://github.com/N0ahTM/AudioPlaybackConnector2). See [LICENSE](LICENSE), [capture/LICENSE](capture/LICENSE) and [third-party notices](THIRD-PARTY-NOTICES.txt).

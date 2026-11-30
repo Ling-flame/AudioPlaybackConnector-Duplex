@@ -340,3 +340,11 @@ ASALocalRun/
 healthchecksdb
 
 translate/generated
+# Files local to a Bluetooth pairing, tools used during development and local builds.
+/BlueWire/
+/AudioPlaybackConnector.json
+/build/
+/android/build/
+*.p12
+*.jks
+*.keystore
