@@ -80,46 +80,98 @@ public final class PlaybackService extends Service {
             .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
             .setBufferSizeInBytes(Math.max(min, live ? LiveAudio.FRAMES * 4 * 6 : 5120)).setTransferMode(AudioTrack.MODE_STREAM).build();
         try {
-            if (live) track.setBufferSizeInFrames(3 * LiveAudio.FRAMES);
-            track.play();
-            update("Receiving PC audio / 正在接收电脑音频");
-            byte[] encoded = new byte[live ? LiveAudio.BLOCK_BYTES : 640];
-            short[] pcm = new short[live ? 2 * LiveAudio.FRAMES : encoded.length];
-            int credit = 0;
-            int previousUnderruns = track.getUnderrunCount();
-            long nextCheck = android.os.SystemClock.elapsedRealtime() + 1000;
-            while (!stopped) {
-                input.readFully(encoded);
-                if (live) LiveAudio.decode(encoded, pcm);
-                else for (int n = 0; n < pcm.length; n++) {
-                    int bits = ~encoded[n] & 255;
-                    int magnitude = (((bits & 15) * 8 + 132) << ((bits >> 4) & 7)) - 132;
-                    pcm[n] = (short)((bits & 128) == 0 ? magnitude : -magnitude);
+            if (live) {
+                track.setBufferSizeInFrames(3 * LiveAudio.FRAMES);
+                playLive(socket, input, feedback, track);
+            } else {
+                track.play();
+                update("Receiving PC audio / 正在接收电脑音频");
+                byte[] encoded = new byte[640];
+                short[] pcm = new short[encoded.length];
+                while (!stopped) {
+                    input.readFully(encoded);
+                    for (int n = 0; n < pcm.length; n++) {
+                        int bits = ~encoded[n] & 255;
+                        int magnitude = (((bits & 15) * 8 + 132) << ((bits >> 4) & 7)) - 132;
+                        pcm[n] = (short)((bits & 128) == 0 ? magnitude : -magnitude);
+                    }
+                    writeAudio(track, pcm);
                 }
-                for (int offset = 0; offset < pcm.length && !stopped;) {
-                    int written = track.write(pcm, offset, pcm.length - offset, AudioTrack.WRITE_BLOCKING);
-                    if (written <= 0) throw new IOException("AudioTrack write failed: " + written);
-                    offset += written;
-                }
-                if (live && ++credit == 2) {
-                    feedback.write(credit);
-                    feedback.flush();
-                    credit = 0;
-                }
-                long now = android.os.SystemClock.elapsedRealtime();
-                if (live && now >= nextCheck) {
-                    int underruns = track.getUnderrunCount();
-                    int frames = track.getBufferSizeInFrames();
-                    if (underruns > previousUnderruns && frames < 6 * LiveAudio.FRAMES)
-                        track.setBufferSizeInFrames(Math.min(6 * LiveAudio.FRAMES, frames + LiveAudio.FRAMES));
-                    update("Receiving PC audio / 正在接收电脑音频 · APC2\nAudioTrack buffer " +
-                        track.getBufferSizeInFrames() * 1000 / rate + " ms · underruns " + underruns);
-                    previousUnderruns = underruns;
-                    nextCheck = now + 2000;
-                }
-
             }
         } finally { track.release(); }
+    }
+
+    private void writeAudio(AudioTrack track, short[] pcm) throws IOException {
+        for (int offset = 0; offset < pcm.length && !stopped;) {
+            int written = track.write(pcm, offset, pcm.length - offset, AudioTrack.WRITE_BLOCKING);
+            if (written <= 0) throw new IOException("AudioTrack write failed: " + written);
+            offset += written;
+        }
+    }
+
+    private void playLive(BluetoothSocket socket, DataInputStream input, OutputStream feedback,
+                          AudioTrack track) throws IOException {
+        LiveBuffer buffer = new LiveBuffer();
+        Thread reader = new Thread(() -> {
+            byte[] block = new byte[LiveAudio.BLOCK_BYTES];
+            int credit = 0;
+            try {
+                while (!stopped) {
+                    input.readFully(block);
+                    buffer.offer(block);
+                    if (++credit == 2) {
+                        feedback.write(credit);
+                        feedback.flush();
+                        credit = 0;
+                    }
+                }
+            } catch (IOException ignored) {
+                // Closing the socket on disconnect or stop also unblocks the player.
+            } finally { buffer.close(); }
+        }, "APC Bluetooth input");
+        reader.start();
+        try {
+            byte[] block = new byte[LiveAudio.BLOCK_BYTES];
+            short[] pcm = new short[2 * LiveAudio.FRAMES];
+            int target = 6;
+            int minimum = target;
+            int previousUnderruns = track.getUnderrunCount();
+            int reportBaseline = previousUnderruns;
+            long nextReport = 0;
+            long nextRecovery = 0;
+            boolean playing = false;
+            while (!stopped && buffer.take(block, minimum)) {
+                LiveAudio.decode(block, pcm);
+                if (!playing) { track.play(); playing = true; }
+                writeAudio(track, pcm);
+                int underruns = track.getUnderrunCount();
+                long now = SystemClock.elapsedRealtime();
+                boolean primed = minimum > 1;
+                minimum = 1;
+                if (!primed && underruns > previousUnderruns && now >= nextRecovery) {
+                    target = Math.min(12, target + 2);
+                    minimum = target;
+                    nextRecovery = now + 2000;
+                }
+                previousUnderruns = underruns;
+                if (now >= nextReport) {
+                    update("Receiving PC audio / 正在接收电脑音频 · APC2\nAudioTrack buffer " +
+                        track.getBufferSizeInFrames() * 1000 / LiveAudio.RATE + " ms · prefill " +
+                        target * 10 + " ms\nunderruns " + underruns + " (+" + (underruns - reportBaseline) +
+                        ") · " + buffer.report());
+                    reportBaseline = underruns;
+                    nextReport = now + 2000;
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Playback interrupted", e);
+        } finally {
+            // A decoder or AudioTrack failure must wake a reader blocked in Bluetooth I/O.
+            try { socket.close(); } finally {
+                try { reader.join(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
+        }
     }
     @Override public synchronized void onDestroy() {
         stopped = true;
