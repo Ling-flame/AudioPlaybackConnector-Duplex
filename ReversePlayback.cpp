@@ -1,3 +1,4 @@
+#define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <ws2bth.h>
@@ -14,6 +15,9 @@
 #include <thread>
 #include <vector>
 #include "ReversePlayback.h"
+#include "LiveAudio.h"
+#include <deque>
+#include <cstring>
 
 #pragma comment(lib, "Ws2_32.lib")
 #pragma comment(lib, "Bthprops.lib")
@@ -78,6 +82,64 @@ uint8_t EncodeSample(int sample) {
     return static_cast<uint8_t>(~(sign | (exponent << 4) | ((biased >> (exponent + 3)) & 15)));
 }
 
+// A legacy phone waits for APC1 without sending anything.
+bool SupportsLiveAudio(SOCKET socket) {
+    char hello[4]{};
+    int used = 0;
+    const auto deadline = GetTickCount64() + 500;
+    while (!stopping && GetTickCount64() < deadline) {
+        int n = recv(socket, hello + used, sizeof(hello) - used, 0);
+        if (n > 0) {
+            used += n;
+            if (used == sizeof(hello)) return std::memcmp(hello, "APC2", 4) == 0;
+        } else if (n == 0 || WSAGetLastError() != WSAEWOULDBLOCK) {
+            SocketError(n == 0 ? WSAECONNRESET : WSAGetLastError());
+        } else {
+            Sleep(5);
+        }
+    }
+    return false;
+}
+
+class LiveSender {
+    static constexpr unsigned creditLimit = 10;
+    unsigned inFlight = 0;
+    std::deque<apc2::Block> pending;
+    int offset = 0;
+public:
+    void queue(const apc2::Block& block) {
+        if (pending.size() == 3) {
+            // Preserve a partly written block to keep the byte stream aligned.
+            pending.erase(pending.begin() + (offset != 0));
+        }
+        pending.push_back(block);
+    }
+
+    void pump(SOCKET socket) {
+        unsigned char credits[32];
+        int n = recv(socket, reinterpret_cast<char*>(credits), sizeof(credits), 0);
+        if (n == 0 || (n < 0 && WSAGetLastError() != WSAEWOULDBLOCK))
+            SocketError(n == 0 ? WSAECONNRESET : WSAGetLastError());
+        for (int i = 0; i < n; ++i) {
+            if (!credits[i] || credits[i] > inFlight) SocketError(WSAEPROTONOSUPPORT);
+            inFlight -= credits[i];
+        }
+        while (inFlight < creditLimit && !pending.empty()) {
+            const auto& block = pending.front();
+            int sent = send(socket, reinterpret_cast<const char*>(block.data()) + offset,
+                            static_cast<int>(block.size()) - offset, 0);
+            if (sent == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK) return;
+            if (sent <= 0) SocketError(sent == 0 ? WSAECONNRESET : WSAGetLastError());
+            offset += sent;
+            if (offset == block.size()) {
+                pending.pop_front();
+                offset = 0;
+                ++inFlight;
+            }
+        }
+    }
+};
+
 void Capture(SOCKET socket) {
     ComPtr<IMMDeviceEnumerator> enumerator;
     ComPtr<IMMDevice> endpoint;
@@ -86,32 +148,55 @@ void Capture(SOCKET socket) {
     Check(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator)));
     Check(enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, &endpoint));
     Check(endpoint->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(client.GetAddressOf())));
-    WAVEFORMATEX format{WAVE_FORMAT_PCM, 2, rate, rate * 4, 4, 16, 0};
+    const bool live = SupportsLiveAudio(socket);
+    DWORD sampleRate = live ? apc2::rate : rate;
+    WAVEFORMATEX format{WAVE_FORMAT_PCM, 2, sampleRate, sampleRate * 4, 4, 16, 0};
+    struct CaptureEvent {
+        HANDLE value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        ~CaptureEvent() { if (value) CloseHandle(value); }
+    } event;
+    if (!event.value) Check(HRESULT_FROM_WIN32(GetLastError()));
     Check(client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK |
-        AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 1000000, 0, &format, nullptr));
+        AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 0, 0, &format, nullptr));
     Check(client->GetService(IID_PPV_ARGS(&capture)));
+    Check(client->SetEventHandle(event.value));
     Check(client->Start());
-    SendAll(socket, "APC1", 4);
+    SendAll(socket, live ? "APC2" : "APC1", 4);
+    apc2::Encoder encoder;
+    LiveSender sender;
     std::vector<char> encoded;
     while (!stopping) {
         UINT32 frames = 0;
         Check(capture->GetNextPacketSize(&frames));
         if (!frames) {
-            char unused;
-            int n = recv(socket, &unused, 1, 0);
-            if (n == 0 || (n < 0 && WSAGetLastError() != WSAEWOULDBLOCK)) SocketError(WSAECONNRESET);
-            Sleep(5);
+            if (live) sender.pump(socket);
+            else {
+                char unused;
+                int n = recv(socket, &unused, 1, 0);
+                if (n == 0 || (n < 0 && WSAGetLastError() != WSAEWOULDBLOCK)) SocketError(WSAECONNRESET);
+            }
+            if (WaitForSingleObject(event.value, 20) == WAIT_FAILED) Check(HRESULT_FROM_WIN32(GetLastError()));
             continue;
         }
         BYTE* data = nullptr;
         DWORD flags = 0;
         Check(capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr));
-        encoded.resize(frames * 2);
         auto samples = reinterpret_cast<const int16_t*>(data);
-        for (size_t i = 0; i < encoded.size(); ++i)
-            encoded[i] = static_cast<char>((flags & AUDCLNT_BUFFERFLAGS_SILENT) ? 0xff : EncodeSample(samples[i]));
+        bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
+        if (live) {
+            if (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) encoder.discardPartial();
+            for (UINT32 i = 0; i < frames; ++i) {
+                if (encoder.append(silent ? 0 : samples[2*i], silent ? 0 : samples[2*i+1]))
+                    sender.queue(encoder.block);
+            }
+        } else {
+            encoded.resize(frames * 2);
+            for (size_t i = 0; i < encoded.size(); ++i)
+                encoded[i] = static_cast<char>(silent ? 0xff : EncodeSample(samples[i]));
+        }
         Check(capture->ReleaseBuffer(frames));
-        SendAll(socket, encoded.data(), static_cast<int>(encoded.size()));
+        if (live) sender.pump(socket);
+        else SendAll(socket, encoded.data(), static_cast<int>(encoded.size()));
     }
 }
 

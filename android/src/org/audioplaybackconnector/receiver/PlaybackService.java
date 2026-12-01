@@ -49,7 +49,7 @@ public final class PlaybackService extends Service {
                 try (BluetoothSocket socket = server.accept()) {
                     if (!address.equalsIgnoreCase(socket.getRemoteDevice().getAddress())) continue;
                     synchronized (this) { if (stopped) return; peer = socket; }
-                    try { play(socket.getInputStream()); }
+                    try { play(socket); }
                     catch (IOException e) { if (!stopped) update("Disconnected. Waiting for PC / 已断开，等待电脑"); }
                     finally { synchronized (this) { peer = null; } }
                 }
@@ -60,25 +60,38 @@ public final class PlaybackService extends Service {
             main.post(() -> { if (!stopped) { status = cause; stopSelf(); } });
         }
     }
-    private void play(InputStream stream) throws IOException {
-        DataInputStream input = new DataInputStream(stream);
-        if (input.readInt() != 0x41504331) throw new IOException("Unsupported stream");
-        int min = AudioTrack.getMinBufferSize(32000, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT);
-        if (min <= 0) throw new IllegalStateException("32 kHz stereo playback unavailable");
+    private void play(BluetoothSocket socket) throws IOException {
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);
+        DataInputStream input = new DataInputStream(socket.getInputStream());
+        OutputStream feedback = socket.getOutputStream();
+        feedback.write(new byte[]{65, 80, 67, 50});
+        feedback.flush();
+        int header = input.readInt();
+        boolean live = header == 0x41504332;
+        if (!live && header != 0x41504331) throw new IOException("Unsupported stream");
+        int rate = live ? LiveAudio.RATE : 32000;
+        int min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT);
+        if (min <= 0) throw new IllegalStateException("Stereo playback unavailable");
         AudioTrack track = new AudioTrack.Builder()
             .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-            .setAudioFormat(new AudioFormat.Builder().setSampleRate(32000)
+            .setAudioFormat(new AudioFormat.Builder().setSampleRate(rate)
                 .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-            .setBufferSizeInBytes(Math.max(min, 5120)).setTransferMode(AudioTrack.MODE_STREAM).build();
+            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+            .setBufferSizeInBytes(Math.max(min, live ? LiveAudio.FRAMES * 4 * 6 : 5120)).setTransferMode(AudioTrack.MODE_STREAM).build();
         try {
+            if (live) track.setBufferSizeInFrames(3 * LiveAudio.FRAMES);
             track.play();
             update("Receiving PC audio / 正在接收电脑音频");
-            byte[] encoded = new byte[640];
-            short[] pcm = new short[encoded.length];
+            byte[] encoded = new byte[live ? LiveAudio.BLOCK_BYTES : 640];
+            short[] pcm = new short[live ? 2 * LiveAudio.FRAMES : encoded.length];
+            int credit = 0;
+            int previousUnderruns = track.getUnderrunCount();
+            long nextCheck = android.os.SystemClock.elapsedRealtime() + 1000;
             while (!stopped) {
                 input.readFully(encoded);
-                for (int n = 0; n < pcm.length; n++) {
+                if (live) LiveAudio.decode(encoded, pcm);
+                else for (int n = 0; n < pcm.length; n++) {
                     int bits = ~encoded[n] & 255;
                     int magnitude = (((bits & 15) * 8 + 132) << ((bits >> 4) & 7)) - 132;
                     pcm[n] = (short)((bits & 128) == 0 ? magnitude : -magnitude);
@@ -88,6 +101,23 @@ public final class PlaybackService extends Service {
                     if (written <= 0) throw new IOException("AudioTrack write failed: " + written);
                     offset += written;
                 }
+                if (live && ++credit == 2) {
+                    feedback.write(credit);
+                    feedback.flush();
+                    credit = 0;
+                }
+                long now = android.os.SystemClock.elapsedRealtime();
+                if (live && now >= nextCheck) {
+                    int underruns = track.getUnderrunCount();
+                    int frames = track.getBufferSizeInFrames();
+                    if (underruns > previousUnderruns && frames < 6 * LiveAudio.FRAMES)
+                        track.setBufferSizeInFrames(Math.min(6 * LiveAudio.FRAMES, frames + LiveAudio.FRAMES));
+                    update("Receiving PC audio / 正在接收电脑音频 · APC2\nAudioTrack buffer " +
+                        track.getBufferSizeInFrames() * 1000 / rate + " ms · underruns " + underruns);
+                    previousUnderruns = underruns;
+                    nextCheck = now + 2000;
+                }
+
             }
         } finally { track.release(); }
     }

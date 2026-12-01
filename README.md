@@ -24,7 +24,11 @@ Pair the source, left-click the tray icon and select it. This direction uses Win
 
 ## Audio transport
 
-Windows captures the selected output through WASAPI loopback and uses the system audio engine to convert it to 32 kHz stereo. The sender connects to the receiver's authenticated RFCOMM service, UUID `f02058d3-c548-47d4-8bff-c66935eaa723`. A stream starts with the four ASCII bytes `APC1`, followed by interleaved left/right G.711 μ-law samples (one byte per channel, 512 kbit/s). The Android app decodes to PCM and plays through AudioTrack. Bluetooth throughput, Android buffering and the output device affect latency. This protocol mirrors system audio rather than registering the phone as a Windows playback endpoint.
+Windows captures the default multimedia output with event-driven WASAPI loopback. The Android receiver advertises the authenticated RFCOMM service `f02058d3-c548-47d4-8bff-c66935eaa723`. Upgrade both apps to use the live transport. The phone displays **APC2**, its actual AudioTrack buffer size, and the cumulative number of playback underruns. The buffer readout is only the Android output buffer, not an end-to-end delay estimate.
+
+The new receiver sends the four ASCII bytes `APC2` on connection. A compatible sender replies `APC2` and sends independently decodable 10 ms blocks of 24 kHz stereo IMA ADPCM. Each 245-byte block starts with a little-endian signed 16-bit sample and an unsigned step index for the left channel, then the same fields for the right channel. The remaining 239 bytes carry left (high nibble) and right (low nibble) samples. Audio payload is 196 kbit/s. After every two blocks written to AudioTrack, the receiver returns one byte with value 2. The sender allows at most ten unacknowledged blocks and queues up to three blocks locally, discarding old unsent blocks when congested. Partial writes retain block alignment. The phone requests a 30 ms playback buffer and increases its target up to 60 ms if underruns occur; the device may impose its own minimum.
+
+Mixed-version connections use `APC1` (32 kHz stereo G.711 μ-law, 512 kbit/s). Bluetooth retransmission and handset audio routing also contribute to latency.
 
 ## License and credits
 
