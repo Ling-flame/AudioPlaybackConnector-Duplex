@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit;
 /** Decode on a separate worker so codec scheduling cannot hold up RFCOMM credits. */
 final class HeadphoneMusic extends Thread {
     private final LiveBuffer output;
-    private final ArrayBlockingQueue<byte[]> packets = new ArrayBlockingQueue<>(4);
+    private final ArrayBlockingQueue<byte[]> packets = new ArrayBlockingQueue<>(8);
     private final short[] chunk = new short[2 * LiveAudio.FRAMES];
     private int filled;
     private volatile boolean closed;
@@ -24,7 +24,7 @@ final class HeadphoneMusic extends Thread {
     HeadphoneMusic(LiveBuffer output) { super("APC music decoder"); this.output = output; }
 
     boolean offer(byte[] packet) {
-        return ready && !failed && !closed && packets.offer(Arrays.copyOf(packet, 291));
+        return ready && !failed && !closed && packets.offer(Arrays.copyOf(packet, (packet[2] & 255) == 0xfd ? 243 : 291));
     }
 
     synchronized void shutdown() { closed = true; interrupt(); }
@@ -86,8 +86,9 @@ final class HeadphoneMusic extends Thread {
                         }
                         ByteBuffer input = codec.getInputBuffer(index);
                         input.clear();
-                        input.put(packet, 3 + 144 * frame, 144);
-                        codec.queueInputBuffer(index, 0, 144, queuedFrames++ * 24000L, 0);
+                        int frameBytes = (packet.length - 3) / 2;
+                        input.put(packet, 3 + frameBytes * frame, frameBytes);
+                        codec.queueInputBuffer(index, 0, frameBytes, queuedFrames++ * 24000L, 0);
                         drain(codec);
                     }
                     long now = SystemClock.elapsedRealtime();

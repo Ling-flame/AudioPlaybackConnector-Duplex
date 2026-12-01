@@ -112,6 +112,31 @@ class LiveSender {
     bool compact = false;
     bool music = false;
     bool available = true;
+    bool adaptive = false;
+    unsigned ceiling = 48;
+    BYTE fallbackReason = 0;
+    bool adaptivePeer = false, retried = false;
+    ULONGLONG stableSince = 0;
+    unsigned stablePackets = 0;
+
+    void resetObservation() { stableSince = 0; stablePackets = 0; }
+
+    void observeMonoDelivery() {
+        if (!adaptivePeer || available || fallbackReason != 2 || retried) return;
+        auto now = GetTickCount64();
+        if (!stableSince) stableSince = now;
+        ++stablePackets;
+        auto ms = now - stableSince;
+        if (ms < 30000) return;
+        // Each confirmed packet window is paced by acknowledgements, capped at six in flight.
+        if (stablePackets * 4000ULL >= ms * 97) {
+            ceiling = 40;
+            available = true;
+            retried = true;
+            fallbackReason = 0;
+        }
+        resetObservation();
+    }
     unsigned inFlight = 0;
     std::deque<std::array<BYTE,291>> pending;
     int offset = 0;
@@ -121,15 +146,23 @@ public:
 
     bool musicMode() const { return music; }
     bool canOfferMusic() const { return available; }
-    void fallback() { available = false; music = false; }
+    unsigned bitrate() const { return music ? ceiling : 0; }
+    BYTE capabilities() const { return 1 | fallbackReason; }
+    void stepDown(BYTE reason) {
+        fallbackReason = reason;
+        resetObservation();
+        if (adaptive && ceiling == 48) ceiling = 40;
+        else { available = false; music = false; }
+    }
 
     template<size_t N> void queue(const std::array<BYTE,N>& block) {
         static_assert(N == 245 || N == 291);
-        if (pending.size() >= (compact ? 2u : 3u)) {
+        if (pending.size() >= (music && adaptive ? 5u : (compact ? 2u : 3u))) {
+            resetObservation();
             // Preserve a partly written block to keep the byte stream aligned.
             if (music) {
-                // Preserve only a partially written packet. Resume with independent mono blocks.
-                fallback();
+                // Keep stream alignment and start a fresh encoder at the next tier.
+                stepDown(2);
                 pending.erase(pending.begin() + (offset != 0), pending.end());
                 return;
             }
@@ -145,9 +178,13 @@ public:
         if (n == 0 || (n < 0 && WSAGetLastError() != WSAEWOULDBLOCK))
             SocketError(n == 0 ? WSAECONNRESET : WSAGetLastError());
         for (int i = 0; i < n; ++i) {
-            if (autoRoute && (credits[i] >= 0x80 && credits[i] <= 0x82)) {
+            if (autoRoute && (credits[i] >= 0x80 && credits[i] <= 0x84)) {
                 compact = credits[i] != 0x80;
-                music = credits[i] == 0x82 && available;
+                adaptive = credits[i] >= 0x83;
+                if (adaptive) adaptivePeer = true;
+                if (!compact) resetObservation();
+                if (credits[i] == 0x84) ceiling = 40;
+                music = credits[i] >= 0x82 && available;
                 continue;
             }
             if (!credits[i] || credits[i] > inFlight) SocketError(WSAEPROTONOSUPPORT);
@@ -155,13 +192,14 @@ public:
         }
         while (inFlight < (music ? 5u : (compact ? 6u : 10u)) && !pending.empty()) {
             const auto& block = pending.front();
-            int length = block[2] == 0xfe ? 291 : 245;
+            int length = block[2] == 0xfd ? 243 : (block[2] == 0xfe ? 291 : 245);
             int sent = send(socket, reinterpret_cast<const char*>(block.data()) + offset,
                             length - offset, 0);
             if (sent == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK) return;
             if (sent <= 0) SocketError(sent == 0 ? WSAECONNRESET : WSAGetLastError());
             offset += sent;
             if (offset == length) {
+                if (compact && block[2] == 0xff) observeMonoDelivery();
                 pending.pop_front();
                 offset = 0;
                 ++inFlight;
@@ -196,7 +234,7 @@ void Capture(SOCKET socket) {
     apc2::Encoder encoder;
     apc2::HeadphoneEncoder headphones;
     HeadphoneMusic musicEncoder;
-    bool encodingMusic = false;
+    unsigned encodingRate = 0;
     LiveSender sender(stream == Stream::autoRoute);
     bool lastCompact = false;
     std::vector<char> encoded;
@@ -227,18 +265,22 @@ void Capture(SOCKET socket) {
             lastCompact = compact;
             if (sender.musicMode()) {
                 try {
-                    if (!encodingMusic) { musicEncoder.start(); encodingMusic = true; }
-                    musicEncoder.encode(data, frames, silent, [&](const auto& block) { sender.queue(block); });
+                    if (encodingRate != sender.bitrate()) {
+                        musicEncoder.stop();
+                        musicEncoder.start(sender.bitrate());
+                        encodingRate = sender.bitrate();
+                    }
+                    musicEncoder.encode(data, frames, silent, [&](const auto& block) { if (sender.bitrate() == encodingRate) sender.queue(block); });
                 } catch (HRESULT) {
-                    sender.fallback();
+                    sender.stepDown(4);
                     musicEncoder.stop();
-                    encodingMusic = false;
+                    encodingRate = 0;
                     headphones.reset();
                 }
             }
-            if (!sender.musicMode() && encodingMusic) {
+            if (!sender.musicMode() && encodingRate) {
                 musicEncoder.stop();
-                encodingMusic = false;
+                encodingRate = 0;
                 headphones.reset();
             }
             if (!sender.musicMode()) {
@@ -247,6 +289,8 @@ void Capture(SOCKET socket) {
                     if (compact) {
                         if (headphones.append(left, right)) {
                             headphones.block[4] = sender.canOfferMusic() ? 1 : 0;
+                            // Last low nibble is padding in the 479-nibble mono payload.
+                            headphones.block.back() = (headphones.block.back() & 0xf0) | sender.capabilities();
                             sender.queue(headphones.block);
                         }
                     } else if (encoder.append(left, right))

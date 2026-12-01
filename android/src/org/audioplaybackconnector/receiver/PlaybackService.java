@@ -8,6 +8,8 @@ import android.os.*;
 import java.io.*;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 public final class PlaybackService extends Service {
     static final String UPDATE = "org.audioplaybackconnector.receiver.UPDATE";
@@ -134,6 +136,10 @@ public final class PlaybackService extends Service {
         AtomicBoolean compactStream = new AtomicBoolean();
         AtomicBoolean musicStream = new AtomicBoolean();
         AtomicBoolean preferStable = new AtomicBoolean();
+        AtomicBoolean adaptive = new AtomicBoolean();
+        AtomicBoolean preferLowerStereo = new AtomicBoolean();
+        AtomicInteger musicRate = new AtomicInteger();
+        AtomicReference<String> reason = new AtomicReference<>("");
         AudioRouting.OnRoutingChangedListener routes = routing -> readRoute(track, headphoneRoute);
         if (autoRoute) track.addOnRoutingChangedListener(routes, main);
         LiveBuffer buffer = new LiveBuffer();
@@ -147,21 +153,35 @@ public final class PlaybackService extends Service {
                 while (!stopped) {
                     input.readFully(block, 0, 3);
                     int kind = block[2] & 255;
-                    boolean music = autoRoute && kind == 0xfe;
+                    boolean music = autoRoute && (kind == 0xfe || kind == 0xfd);
                     boolean mono = autoRoute && kind == 0xff;
-                    input.readFully(block, 3, (music ? 291 : LiveAudio.BLOCK_BYTES) - 3);
+                    int length = music ? (kind == 0xfd ? 243 : 291) : LiveAudio.BLOCK_BYTES;
+                    input.readFully(block, 3, length - 3);
+                    buffer.received(music ? 48 : (mono ? 40 : 10), music);
                     if (!music && musicStream.get() && decoder != null) {
                         decoder.shutdown();
                         decoder = null;
                     }
                     if (music) {
                         int sequence = (block[0] & 255) | ((block[1] & 255) << 8);
-                        if (!preferStable.get() && decoder != null && (
-                            (expectedSequence >= 0 && sequence != expectedSequence) || !decoder.offer(block)))
+                        int rate = kind == 0xfd ? 40 : 48;
+                        if (musicRate.getAndSet(rate) != rate) {
+                            expectedSequence = -1;
+                            if (rate == 40 && !preferLowerStereo.get()) reason.set("PC 拥塞或编码回退");
+                        }
+                        boolean missing = expectedSequence >= 0 && sequence != expectedSequence;
+                        if (!preferStable.get() && decoder != null && (missing || !decoder.offer(block))) {
+                            reason.set(missing ? "音频包不连续" : "解码队列已满");
                             preferStable.set(true);
+                        }
                         expectedSequence = (sequence + 1) & 65535;
                     } else {
+                        musicRate.set(0);
                         if (mono) {
+                            int flags = block[244] & 15;
+                            adaptive.set((flags & 1) != 0);
+                            if (block[4] == 0 && (flags & 2) != 0) reason.set("PC 发送队列已满");
+                            if (block[4] == 0 && (flags & 4) != 0) reason.set("PC 编码器不可用");
                             advertised = block[4] == 1;
                             LiveAudio.decodeHeadphones(block, decoded);
                         } else LiveAudio.decode(block, decoded);
@@ -172,7 +192,10 @@ public final class PlaybackService extends Service {
                     musicStream.set(music);
                     compactStream.set(mono || music);
                     boolean wanted = headphoneRoute.get();
-                    if (decoder != null && decoder.failed) preferStable.set(true);
+                    if (decoder != null && decoder.failed) {
+                        reason.set("手机解码器不可用");
+                        preferStable.set(true);
+                    }
                     boolean eligible = autoRoute && wanted && advertised && !preferStable.get();
                     if (eligible && decoder == null) {
                         decoder = new HeadphoneMusic(buffer);
@@ -181,7 +204,9 @@ public final class PlaybackService extends Service {
                         decoder.shutdown();
                         decoder = null;
                     }
-                    int command = !wanted ? 0x80 : (eligible && decoder.ready ? 0x82 : 0x81);
+                    int command = wanted ? 0x81 : 0x80;
+                    if (eligible && decoder.ready)
+                        command = !adaptive.get() ? 0x82 : (preferLowerStereo.get() ? 0x84 : 0x83);
                     if (autoRoute && command != requested) {
                         feedback.write(command);
                         requested = command;
@@ -209,7 +234,7 @@ public final class PlaybackService extends Service {
             long nextReport = 0;
             long nextRecovery = 0;
             boolean playing = false;
-            int musicIntervals = 0, badIntervals = 0;
+            int lastRate = 0, musicIntervals = 0, badIntervals = 0;
             while (!stopped && buffer.take(pcm, minimum)) {
                 if (!playing) {
                     track.play();
@@ -221,8 +246,17 @@ public final class PlaybackService extends Service {
                 long now = SystemClock.elapsedRealtime();
                 boolean primed = minimum > 1;
                 minimum = 1;
-                if (!primed && underruns > previousUnderruns && now >= nextRecovery) {
-                    target = Math.min(12, target + 2);
+                int rate = musicRate.get();
+                if (rate != lastRate) {
+                    musicIntervals = badIntervals = 0;
+                    if (rate != 0 && lastRate == 0) {
+                        target = 20;
+                        minimum = target;
+                        nextRecovery = now + 4000;
+                    } else if (rate == 0) target = 6;
+                    lastRate = rate;
+                } else if (!primed && underruns > previousUnderruns && now >= nextRecovery) {
+                    target = Math.min(rate != 0 ? 26 : 12, target + 2);
                     minimum = target;
                     nextRecovery = now + 2000;
                 }
@@ -230,15 +264,21 @@ public final class PlaybackService extends Service {
                 if (now >= nextReport) {
                     if (autoRoute) readRoute(track, headphoneRoute);
                     if (musicStream.get()) {
-                        if (++musicIntervals > 2 && underruns - reportBaseline >= 2) badIntervals++;
+                        if (++musicIntervals > 4 && underruns - reportBaseline >= 2) badIntervals++;
                         else badIntervals = 0;
-                        if (badIntervals >= 2) preferStable.set(true);
+                        if (badIntervals >= 3) {
+                            reason.set("持续播放欠载");
+                            if (rate == 48 && adaptive.get()) preferLowerStereo.set(true);
+                            else preferStable.set(true);
+                            badIntervals = 0;
+                        }
                     } else { musicIntervals = 0; badIntervals = 0; }
-                    String mode = musicStream.get() ? "APC3 · 耳机立体声 MP3 48 kb/s" : autoRoute ? (compactStream.get() ? "APC3 · 耳机 49 kb/s" : "APC3 · 立体声 196 kb/s") : "APC2";
+                    String mode = musicStream.get() ? "APC3 · 耳机立体声 MP3 " + rate + " kb/s" : autoRoute ? (compactStream.get() ? "APC3 · 耳机 49 kb/s" : "APC3 · 立体声 196 kb/s") : "APC2";
                     update("Receiving PC audio / 正在接收电脑音频 · " + mode + "\nAudioTrack buffer " +
                         track.getBufferSizeInFrames() * 1000 / LiveAudio.RATE + " ms · prefill " +
                         target * 10 + " ms\nunderruns " + underruns + " (+" + (underruns - reportBaseline) +
-                        ") · " + buffer.report());
+                        ") · " + buffer.report() +
+                        (compactStream.get() && !reason.get().isEmpty() ? "\n回退原因 · " + reason.get() : ""));
                     reportBaseline = underruns;
                     nextReport = now + 2000;
                 }

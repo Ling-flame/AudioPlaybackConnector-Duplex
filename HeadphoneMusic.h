@@ -9,7 +9,7 @@
 #pragma comment(lib,"mfuuid")
 #pragma comment(lib,"wmcodecdspuuid")
 
-// Two 144-byte MPEG-2 Layer III frames at 24 kHz, stereo, 48 kbit/s.
+// Two 24 ms MPEG-2 Layer III frames at 24 kHz stereo.
 class HeadphoneMusic {
     template<class T> using Ptr = Microsoft::WRL::ComPtr<T>;
     HMODULE platform = nullptr;
@@ -22,6 +22,7 @@ class HeadphoneMusic {
     Ptr<IMFSample> output;
     Ptr<IMFMediaBuffer> bytes;
     std::array<BYTE,291> packet{};
+    DWORD frameBytes = 144;
     unsigned frames = 0;
     uint16_t sequence = 0;
     LONGLONG samplePosition = 0;
@@ -34,7 +35,8 @@ public:
         frames = 0; sequence = 0; samplePosition = 0;
     }
     ~HeadphoneMusic() { stop(); }
-    void start() {
+    void start(unsigned kbps = 48) {
+        frameBytes = 3 * kbps;
         platform = LoadLibraryExW(L"mfplat.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!platform) throw HRESULT_FROM_WIN32(GetLastError());
         startup = reinterpret_cast<decltype(startup)>(GetProcAddress(platform, "MFStartup"));
@@ -52,7 +54,7 @@ public:
             type->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &rate);
             type->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &channels);
             type->GetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, &bps);
-            if (rate == 24000 && channels == 2 && bps == 6000) {
+            if (rate == 24000 && channels == 2 && bps == 125 * kbps) {
                 check(encoder->SetOutputType(0, type.Get(), 0));
                 break;
             }
@@ -67,7 +69,7 @@ public:
         check(output->AddBuffer(bytes.Get()));
         check(encoder->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0));
         check(encoder->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0));
-        packet[2] = 0xfe;
+        packet[2] = kbps == 40 ? 0xfd : 0xfe;
     }
     template<class Emit>
     void encode(const BYTE* pcm, UINT32 count, bool silent, Emit emit) {
@@ -97,10 +99,10 @@ public:
             check(hr);
             DWORD used;
             check(bytes->GetCurrentLength(&used));
-            if (!used || used % 144) throw MF_E_INVALID_STREAM_DATA;
+            if (!used || used % frameBytes) throw MF_E_INVALID_STREAM_DATA;
             check(bytes->Lock(&data, nullptr, nullptr));
-            for (DWORD offset = 0; offset < used; offset += 144) {
-                std::memcpy(packet.data() + 3 + 144*frames, data + offset, 144);
+            for (DWORD offset = 0; offset < used; offset += frameBytes) {
+                std::memcpy(packet.data() + 3 + frameBytes*frames, data + offset, frameBytes);
                 if (++frames == 2) {
                     packet[0] = static_cast<BYTE>(sequence);
                     packet[1] = static_cast<BYTE>(sequence++ >> 8);
