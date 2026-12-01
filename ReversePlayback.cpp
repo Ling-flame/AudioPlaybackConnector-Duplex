@@ -16,6 +16,7 @@
 #include <vector>
 #include "ReversePlayback.h"
 #include "LiveAudio.h"
+#include "HeadphoneMusic.h"
 #include <deque>
 #include <cstring>
 
@@ -109,19 +110,33 @@ Stream NegotiateStream(SOCKET socket) {
 class LiveSender {
     const bool autoRoute;
     bool compact = false;
+    bool music = false;
+    bool available = true;
     unsigned inFlight = 0;
-    std::deque<apc2::Block> pending;
+    std::deque<std::array<BYTE,291>> pending;
     int offset = 0;
 public:
     explicit LiveSender(bool routing) : autoRoute(routing) {}
     bool headphoneMode() const { return compact; }
 
-    void queue(const apc2::Block& block) {
+    bool musicMode() const { return music; }
+    bool canOfferMusic() const { return available; }
+    void fallback() { available = false; music = false; }
+
+    template<size_t N> void queue(const std::array<BYTE,N>& block) {
+        static_assert(N == 245 || N == 291);
         if (pending.size() >= (compact ? 2u : 3u)) {
             // Preserve a partly written block to keep the byte stream aligned.
+            if (music) {
+                // Preserve only a partially written packet. Resume with independent mono blocks.
+                fallback();
+                pending.erase(pending.begin() + (offset != 0), pending.end());
+                return;
+            }
             pending.erase(pending.begin() + (offset != 0));
         }
-        pending.push_back(block);
+        auto& next = pending.emplace_back();
+        std::copy(block.begin(), block.end(), next.begin());
     }
 
     void pump(SOCKET socket) {
@@ -130,21 +145,23 @@ public:
         if (n == 0 || (n < 0 && WSAGetLastError() != WSAEWOULDBLOCK))
             SocketError(n == 0 ? WSAECONNRESET : WSAGetLastError());
         for (int i = 0; i < n; ++i) {
-            if (autoRoute && (credits[i] == 0x80 || credits[i] == 0x81)) {
-                compact = credits[i] == 0x81;
+            if (autoRoute && (credits[i] >= 0x80 && credits[i] <= 0x82)) {
+                compact = credits[i] != 0x80;
+                music = credits[i] == 0x82 && available;
                 continue;
             }
             if (!credits[i] || credits[i] > inFlight) SocketError(WSAEPROTONOSUPPORT);
             inFlight -= credits[i];
         }
-        while (inFlight < (compact ? 6u : 10u) && !pending.empty()) {
+        while (inFlight < (music ? 5u : (compact ? 6u : 10u)) && !pending.empty()) {
             const auto& block = pending.front();
+            int length = block[2] == 0xfe ? 291 : 245;
             int sent = send(socket, reinterpret_cast<const char*>(block.data()) + offset,
-                            static_cast<int>(block.size()) - offset, 0);
+                            length - offset, 0);
             if (sent == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK) return;
             if (sent <= 0) SocketError(sent == 0 ? WSAECONNRESET : WSAGetLastError());
             offset += sent;
-            if (offset == block.size()) {
+            if (offset == length) {
                 pending.pop_front();
                 offset = 0;
                 ++inFlight;
@@ -178,6 +195,8 @@ void Capture(SOCKET socket) {
     SendAll(socket, stream == Stream::autoRoute ? "APC3" : (live ? "APC2" : "APC1"), 4);
     apc2::Encoder encoder;
     apc2::HeadphoneEncoder headphones;
+    HeadphoneMusic musicEncoder;
+    bool encodingMusic = false;
     LiveSender sender(stream == Stream::autoRoute);
     bool lastCompact = false;
     std::vector<char> encoded;
@@ -206,12 +225,33 @@ void Capture(SOCKET socket) {
                 headphones.reset();
             }
             lastCompact = compact;
-            for (UINT32 i = 0; i < frames; ++i) {
-                int16_t left = silent ? 0 : samples[2*i], right = silent ? 0 : samples[2*i+1];
-                if (compact) {
-                    if (headphones.append(left, right)) sender.queue(headphones.block);
-                } else if (encoder.append(left, right))
-                    sender.queue(encoder.block);
+            if (sender.musicMode()) {
+                try {
+                    if (!encodingMusic) { musicEncoder.start(); encodingMusic = true; }
+                    musicEncoder.encode(data, frames, silent, [&](const auto& block) { sender.queue(block); });
+                } catch (HRESULT) {
+                    sender.fallback();
+                    musicEncoder.stop();
+                    encodingMusic = false;
+                    headphones.reset();
+                }
+            }
+            if (!sender.musicMode() && encodingMusic) {
+                musicEncoder.stop();
+                encodingMusic = false;
+                headphones.reset();
+            }
+            if (!sender.musicMode()) {
+                for (UINT32 i = 0; i < frames; ++i) {
+                    int16_t left = silent ? 0 : samples[2*i], right = silent ? 0 : samples[2*i+1];
+                    if (compact) {
+                        if (headphones.append(left, right)) {
+                            headphones.block[4] = sender.canOfferMusic() ? 1 : 0;
+                            sender.queue(headphones.block);
+                        }
+                    } else if (encoder.append(left, right))
+                        sender.queue(encoder.block);
+                }
             }
         } else {
             encoded.resize(frames * 2);

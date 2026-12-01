@@ -132,29 +132,61 @@ public final class PlaybackService extends Service {
                           AudioTrack track, boolean autoRoute) throws IOException {
         AtomicBoolean headphoneRoute = new AtomicBoolean();
         AtomicBoolean compactStream = new AtomicBoolean();
+        AtomicBoolean musicStream = new AtomicBoolean();
+        AtomicBoolean preferStable = new AtomicBoolean();
         AudioRouting.OnRoutingChangedListener routes = routing -> readRoute(track, headphoneRoute);
         if (autoRoute) track.addOnRoutingChangedListener(routes, main);
         LiveBuffer buffer = new LiveBuffer();
         Thread reader = new Thread(() -> {
-            byte[] block = new byte[LiveAudio.BLOCK_BYTES];
+            byte[] block = new byte[291];
             short[] decoded = new short[8 * LiveAudio.FRAMES];
-            boolean requested = false;
-            int credit = 0;
+            int requested = 0x80, credit = 0, expectedSequence = -1;
+            boolean advertised = false;
+            HeadphoneMusic decoder = null;
             try {
                 while (!stopped) {
-                    input.readFully(block);
-                    boolean compact = autoRoute && (block[2] & 255) == 255;
-                    if (compact) LiveAudio.decodeHeadphones(block, decoded);
-                    else LiveAudio.decode(block, decoded);
-                    compactStream.set(compact);
-                    int chunks = compact ? 4 : 1;
-                    for (int i = 0; i < chunks; i++) buffer.offer(decoded, i * 2 * LiveAudio.FRAMES);
-                    boolean wanted = headphoneRoute.get();
-                    if (autoRoute && wanted != requested) {
-                        feedback.write(wanted ? 0x81 : 0x80);
-                        requested = wanted;
+                    input.readFully(block, 0, 3);
+                    int kind = block[2] & 255;
+                    boolean music = autoRoute && kind == 0xfe;
+                    boolean mono = autoRoute && kind == 0xff;
+                    input.readFully(block, 3, (music ? 291 : LiveAudio.BLOCK_BYTES) - 3);
+                    if (!music && musicStream.get() && decoder != null) {
+                        decoder.shutdown();
+                        decoder = null;
                     }
-                    if (++credit >= (compact ? 1 : 2)) {
+                    if (music) {
+                        int sequence = (block[0] & 255) | ((block[1] & 255) << 8);
+                        if (!preferStable.get() && decoder != null && (
+                            (expectedSequence >= 0 && sequence != expectedSequence) || !decoder.offer(block)))
+                            preferStable.set(true);
+                        expectedSequence = (sequence + 1) & 65535;
+                    } else {
+                        if (mono) {
+                            advertised = block[4] == 1;
+                            LiveAudio.decodeHeadphones(block, decoded);
+                        } else LiveAudio.decode(block, decoded);
+                        for (int i = 0; i < (mono ? 4 : 1); i++)
+                            buffer.offer(decoded, i * 2 * LiveAudio.FRAMES);
+                        expectedSequence = -1;
+                    }
+                    musicStream.set(music);
+                    compactStream.set(mono || music);
+                    boolean wanted = headphoneRoute.get();
+                    if (decoder != null && decoder.failed) preferStable.set(true);
+                    boolean eligible = autoRoute && wanted && advertised && !preferStable.get();
+                    if (eligible && decoder == null) {
+                        decoder = new HeadphoneMusic(buffer);
+                        decoder.start();
+                    } else if (!eligible && decoder != null && (!music || preferStable.get())) {
+                        decoder.shutdown();
+                        decoder = null;
+                    }
+                    int command = !wanted ? 0x80 : (eligible && decoder.ready ? 0x82 : 0x81);
+                    if (autoRoute && command != requested) {
+                        feedback.write(command);
+                        requested = command;
+                    }
+                    if (++credit >= (mono || music ? 1 : 2)) {
                         feedback.write(credit);
                         feedback.flush();
                         credit = 0;
@@ -162,7 +194,10 @@ public final class PlaybackService extends Service {
                 }
             } catch (IOException ignored) {
                 // Closing the socket on disconnect or stop also unblocks the player.
-            } finally { buffer.close(); }
+            } finally {
+                if (decoder != null) decoder.shutdown();
+                buffer.close();
+            }
         }, "APC Bluetooth input");
         reader.start();
         try {
@@ -174,6 +209,7 @@ public final class PlaybackService extends Service {
             long nextReport = 0;
             long nextRecovery = 0;
             boolean playing = false;
+            int musicIntervals = 0, badIntervals = 0;
             while (!stopped && buffer.take(pcm, minimum)) {
                 if (!playing) {
                     track.play();
@@ -193,7 +229,12 @@ public final class PlaybackService extends Service {
                 previousUnderruns = underruns;
                 if (now >= nextReport) {
                     if (autoRoute) readRoute(track, headphoneRoute);
-                    String mode = autoRoute ? (compactStream.get() ? "APC3 · 耳机 49 kb/s" : "APC3 · 立体声 196 kb/s") : "APC2";
+                    if (musicStream.get()) {
+                        if (++musicIntervals > 2 && underruns - reportBaseline >= 2) badIntervals++;
+                        else badIntervals = 0;
+                        if (badIntervals >= 2) preferStable.set(true);
+                    } else { musicIntervals = 0; badIntervals = 0; }
+                    String mode = musicStream.get() ? "APC3 · 耳机立体声 MP3 48 kb/s" : autoRoute ? (compactStream.get() ? "APC3 · 耳机 49 kb/s" : "APC3 · 立体声 196 kb/s") : "APC2";
                     update("Receiving PC audio / 正在接收电脑音频 · " + mode + "\nAudioTrack buffer " +
                         track.getBufferSizeInFrames() * 1000 / LiveAudio.RATE + " ms · prefill " +
                         target * 10 + " ms\nunderruns " + underruns + " (+" + (underruns - reportBaseline) +
