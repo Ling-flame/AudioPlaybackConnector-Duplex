@@ -60,4 +60,41 @@ public:
         return true;
     }
 };
+// APC3 headphone packets carry 40 ms in the same 245-byte wire envelope.
+// Decimate the 24 kHz mix with a 15-tap half-band filter before ADPCM.
+class HeadphoneEncoder {
+    Channel channel;
+    std::array<int,15> history{};
+    unsigned pos = 0, phase = 0, count = 0;
+public:
+    Block block{};
+    void reset() { *this = HeadphoneEncoder{}; }
+    bool append(int16_t left, int16_t right) {
+        history[pos] = (static_cast<int>(left) + right) / 2;
+        pos = (pos + 1) % history.size();
+        phase ^= 1;
+        if (phase) return false;
+        constexpr int taps[] = {-58,0,307,0,-1183,0,5030,8192,5030,0,-1183,0,307,0,-58};
+        int sum = 0;
+        for (unsigned i = 0; i < history.size(); ++i) sum += taps[i] * history[(pos + i) % history.size()];
+        int sample = std::clamp(sum / 16384, -32768, 32767);
+        if (count == 0) {
+            channel.predictor = sample;
+            block[0] = static_cast<uint8_t>(sample);
+            block[1] = static_cast<uint8_t>(static_cast<uint16_t>(sample) >> 8);
+            block[2] = 0xff;
+            block[3] = static_cast<uint8_t>(channel.index);
+            block[4] = 0;
+        } else {
+            uint8_t code = channel.encode(sample);
+            auto& octet = block[5 + (count - 1) / 2];
+            if (count & 1) octet = static_cast<uint8_t>(code << 4);
+            else octet |= code;
+        }
+        if (++count != 480) return false;
+        count = 0;
+        return true;
+    }
+};
+
 }

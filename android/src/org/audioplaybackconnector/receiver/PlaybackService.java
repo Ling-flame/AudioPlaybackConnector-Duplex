@@ -7,6 +7,7 @@ import android.media.*;
 import android.os.*;
 import java.io.*;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class PlaybackService extends Service {
     static final String UPDATE = "org.audioplaybackconnector.receiver.UPDATE";
@@ -64,10 +65,11 @@ public final class PlaybackService extends Service {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);
         DataInputStream input = new DataInputStream(socket.getInputStream());
         OutputStream feedback = socket.getOutputStream();
-        feedback.write(new byte[]{65, 80, 67, 50});
+        feedback.write(new byte[]{65, 80, 67, 51});
         feedback.flush();
         int header = input.readInt();
-        boolean live = header == 0x41504332;
+        boolean autoRoute = header == 0x41504333;
+        boolean live = autoRoute || header == 0x41504332;
         if (!live && header != 0x41504331) throw new IOException("Unsupported stream");
         int rate = live ? LiveAudio.RATE : 32000;
         int min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT);
@@ -82,7 +84,7 @@ public final class PlaybackService extends Service {
         try {
             if (live) {
                 track.setBufferSizeInFrames(3 * LiveAudio.FRAMES);
-                playLive(socket, input, feedback, track);
+                playLive(socket, input, feedback, track, autoRoute);
             } else {
                 track.play();
                 update("Receiving PC audio / 正在接收电脑音频");
@@ -109,17 +111,50 @@ public final class PlaybackService extends Service {
         }
     }
 
+    private static void readRoute(AudioTrack track, AtomicBoolean headphones) {
+        AudioDeviceInfo device = track.getRoutedDevice();
+        if (device == null) return;
+        switch (device.getType()) {
+        case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP:
+        case AudioDeviceInfo.TYPE_BLUETOOTH_SCO:
+        case AudioDeviceInfo.TYPE_HEARING_AID:
+        case AudioDeviceInfo.TYPE_BLE_HEADSET:
+        case AudioDeviceInfo.TYPE_BLE_SPEAKER:
+        case AudioDeviceInfo.TYPE_BLE_BROADCAST:
+            headphones.set(true);
+            break;
+        default:
+            headphones.set(false);
+        }
+    }
+
     private void playLive(BluetoothSocket socket, DataInputStream input, OutputStream feedback,
-                          AudioTrack track) throws IOException {
+                          AudioTrack track, boolean autoRoute) throws IOException {
+        AtomicBoolean headphoneRoute = new AtomicBoolean();
+        AtomicBoolean compactStream = new AtomicBoolean();
+        AudioRouting.OnRoutingChangedListener routes = routing -> readRoute(track, headphoneRoute);
+        if (autoRoute) track.addOnRoutingChangedListener(routes, main);
         LiveBuffer buffer = new LiveBuffer();
         Thread reader = new Thread(() -> {
             byte[] block = new byte[LiveAudio.BLOCK_BYTES];
+            short[] decoded = new short[8 * LiveAudio.FRAMES];
+            boolean requested = false;
             int credit = 0;
             try {
                 while (!stopped) {
                     input.readFully(block);
-                    buffer.offer(block);
-                    if (++credit == 2) {
+                    boolean compact = autoRoute && (block[2] & 255) == 255;
+                    if (compact) LiveAudio.decodeHeadphones(block, decoded);
+                    else LiveAudio.decode(block, decoded);
+                    compactStream.set(compact);
+                    int chunks = compact ? 4 : 1;
+                    for (int i = 0; i < chunks; i++) buffer.offer(decoded, i * 2 * LiveAudio.FRAMES);
+                    boolean wanted = headphoneRoute.get();
+                    if (autoRoute && wanted != requested) {
+                        feedback.write(wanted ? 0x81 : 0x80);
+                        requested = wanted;
+                    }
+                    if (++credit >= (compact ? 1 : 2)) {
                         feedback.write(credit);
                         feedback.flush();
                         credit = 0;
@@ -131,7 +166,6 @@ public final class PlaybackService extends Service {
         }, "APC Bluetooth input");
         reader.start();
         try {
-            byte[] block = new byte[LiveAudio.BLOCK_BYTES];
             short[] pcm = new short[2 * LiveAudio.FRAMES];
             int target = 6;
             int minimum = target;
@@ -140,9 +174,12 @@ public final class PlaybackService extends Service {
             long nextReport = 0;
             long nextRecovery = 0;
             boolean playing = false;
-            while (!stopped && buffer.take(block, minimum)) {
-                LiveAudio.decode(block, pcm);
-                if (!playing) { track.play(); playing = true; }
+            while (!stopped && buffer.take(pcm, minimum)) {
+                if (!playing) {
+                    track.play();
+                    playing = true;
+                    if (autoRoute) readRoute(track, headphoneRoute);
+                }
                 writeAudio(track, pcm);
                 int underruns = track.getUnderrunCount();
                 long now = SystemClock.elapsedRealtime();
@@ -155,7 +192,9 @@ public final class PlaybackService extends Service {
                 }
                 previousUnderruns = underruns;
                 if (now >= nextReport) {
-                    update("Receiving PC audio / 正在接收电脑音频 · APC2\nAudioTrack buffer " +
+                    if (autoRoute) readRoute(track, headphoneRoute);
+                    String mode = autoRoute ? (compactStream.get() ? "APC3 · 耳机 49 kb/s" : "APC3 · 立体声 196 kb/s") : "APC2";
+                    update("Receiving PC audio / 正在接收电脑音频 · " + mode + "\nAudioTrack buffer " +
                         track.getBufferSizeInFrames() * 1000 / LiveAudio.RATE + " ms · prefill " +
                         target * 10 + " ms\nunderruns " + underruns + " (+" + (underruns - reportBaseline) +
                         ") · " + buffer.report());
@@ -167,6 +206,7 @@ public final class PlaybackService extends Service {
             Thread.currentThread().interrupt();
             throw new IOException("Playback interrupted", e);
         } finally {
+            if (autoRoute) track.removeOnRoutingChangedListener(routes);
             // A decoder or AudioTrack failure must wake a reader blocked in Bluetooth I/O.
             try { socket.close(); } finally {
                 try { reader.join(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }

@@ -83,7 +83,8 @@ uint8_t EncodeSample(int sample) {
 }
 
 // A legacy phone waits for APC1 without sending anything.
-bool SupportsLiveAudio(SOCKET socket) {
+enum class Stream { legacy, stereo, autoRoute };
+Stream NegotiateStream(SOCKET socket) {
     char hello[4]{};
     int used = 0;
     const auto deadline = GetTickCount64() + 500;
@@ -91,24 +92,32 @@ bool SupportsLiveAudio(SOCKET socket) {
         int n = recv(socket, hello + used, sizeof(hello) - used, 0);
         if (n > 0) {
             used += n;
-            if (used == sizeof(hello)) return std::memcmp(hello, "APC2", 4) == 0;
+            if (used == sizeof(hello)) {
+                if (std::memcmp(hello, "APC3", 4) == 0) return Stream::autoRoute;
+                if (std::memcmp(hello, "APC2", 4) == 0) return Stream::stereo;
+                break;
+            }
         } else if (n == 0 || WSAGetLastError() != WSAEWOULDBLOCK) {
             SocketError(n == 0 ? WSAECONNRESET : WSAGetLastError());
         } else {
             Sleep(5);
         }
     }
-    return false;
+    return Stream::legacy;
 }
 
 class LiveSender {
-    static constexpr unsigned creditLimit = 10;
+    const bool autoRoute;
+    bool compact = false;
     unsigned inFlight = 0;
     std::deque<apc2::Block> pending;
     int offset = 0;
 public:
+    explicit LiveSender(bool routing) : autoRoute(routing) {}
+    bool headphoneMode() const { return compact; }
+
     void queue(const apc2::Block& block) {
-        if (pending.size() == 3) {
+        if (pending.size() >= (compact ? 2u : 3u)) {
             // Preserve a partly written block to keep the byte stream aligned.
             pending.erase(pending.begin() + (offset != 0));
         }
@@ -121,10 +130,14 @@ public:
         if (n == 0 || (n < 0 && WSAGetLastError() != WSAEWOULDBLOCK))
             SocketError(n == 0 ? WSAECONNRESET : WSAGetLastError());
         for (int i = 0; i < n; ++i) {
+            if (autoRoute && (credits[i] == 0x80 || credits[i] == 0x81)) {
+                compact = credits[i] == 0x81;
+                continue;
+            }
             if (!credits[i] || credits[i] > inFlight) SocketError(WSAEPROTONOSUPPORT);
             inFlight -= credits[i];
         }
-        while (inFlight < creditLimit && !pending.empty()) {
+        while (inFlight < (compact ? 6u : 10u) && !pending.empty()) {
             const auto& block = pending.front();
             int sent = send(socket, reinterpret_cast<const char*>(block.data()) + offset,
                             static_cast<int>(block.size()) - offset, 0);
@@ -148,7 +161,8 @@ void Capture(SOCKET socket) {
     Check(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator)));
     Check(enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, &endpoint));
     Check(endpoint->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(client.GetAddressOf())));
-    const bool live = SupportsLiveAudio(socket);
+    const Stream stream = NegotiateStream(socket);
+    const bool live = stream != Stream::legacy;
     DWORD sampleRate = live ? apc2::rate : rate;
     WAVEFORMATEX format{WAVE_FORMAT_PCM, 2, sampleRate, sampleRate * 4, 4, 16, 0};
     struct CaptureEvent {
@@ -161,9 +175,11 @@ void Capture(SOCKET socket) {
     Check(client->GetService(IID_PPV_ARGS(&capture)));
     Check(client->SetEventHandle(event.value));
     Check(client->Start());
-    SendAll(socket, live ? "APC2" : "APC1", 4);
+    SendAll(socket, stream == Stream::autoRoute ? "APC3" : (live ? "APC2" : "APC1"), 4);
     apc2::Encoder encoder;
-    LiveSender sender;
+    apc2::HeadphoneEncoder headphones;
+    LiveSender sender(stream == Stream::autoRoute);
+    bool lastCompact = false;
     std::vector<char> encoded;
     while (!stopping) {
         UINT32 frames = 0;
@@ -184,9 +200,17 @@ void Capture(SOCKET socket) {
         auto samples = reinterpret_cast<const int16_t*>(data);
         bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
         if (live) {
-            if (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) encoder.discardPartial();
+            bool compact = sender.headphoneMode();
+            if (compact != lastCompact || (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY)) {
+                encoder.discardPartial();
+                headphones.reset();
+            }
+            lastCompact = compact;
             for (UINT32 i = 0; i < frames; ++i) {
-                if (encoder.append(silent ? 0 : samples[2*i], silent ? 0 : samples[2*i+1]))
+                int16_t left = silent ? 0 : samples[2*i], right = silent ? 0 : samples[2*i+1];
+                if (compact) {
+                    if (headphones.append(left, right)) sender.queue(headphones.block);
+                } else if (encoder.append(left, right))
                     sender.queue(encoder.block);
             }
         } else {
