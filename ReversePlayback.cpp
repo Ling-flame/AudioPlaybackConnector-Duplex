@@ -3,6 +3,8 @@
 #include <ws2bth.h>
 #include <windows.h>
 #include <bluetoothapis.h>
+#include <commctrl.h>
+#include <string>
 #include <audioclient.h>
 #include <mmdeviceapi.h>
 #include <wrl/client.h>
@@ -113,16 +115,54 @@ void Capture(SOCKET socket) {
     }
 }
 
+// Android may assign a new RFCOMM channel whenever the receiver starts.
+SOCKADDR_BTH ResolvePeer(BTH_ADDR phone) {
+    SOCKADDR_BTH peer{};
+    peer.addressFamily = AF_BTH;
+    peer.btAddr = phone;
+    wchar_t address[64];
+    DWORD length = ARRAYSIZE(address);
+    if (WSAAddressToStringW(reinterpret_cast<SOCKADDR*>(&peer), sizeof(peer), nullptr, address, &length))
+        SocketError(WSAGetLastError());
+    GUID service = serviceId;
+    WSAQUERYSETW query{};
+    query.dwSize = sizeof(query);
+    query.dwNameSpace = NS_BTH;
+    query.lpszContext = address;
+    query.lpServiceClassId = &service;
+    HANDLE lookup = nullptr;
+    if (WSALookupServiceBeginW(&query, LUP_FLUSHCACHE | LUP_RETURN_ADDR, &lookup)) SocketError(WSAGetLastError());
+    struct EndLookup { HANDLE handle; ~EndLookup() { WSALookupServiceEnd(handle); } } cleanup{lookup};
+    std::vector<BYTE> buffer(2048);
+    for (;;) {
+        DWORD size = static_cast<DWORD>(buffer.size());
+        auto result = reinterpret_cast<WSAQUERYSETW*>(buffer.data());
+        result->dwSize = sizeof(*result);
+        if (WSALookupServiceNextW(lookup, LUP_RETURN_ADDR, &size, result)) {
+            int error = WSAGetLastError();
+            if (error == WSAEFAULT && size > buffer.size()) { buffer.resize(size); continue; }
+            SocketError(error);
+        }
+        for (DWORD i = 0; i < result->dwNumberOfCsAddrs; ++i) {
+            auto remote = result->lpcsaBuffer[i].RemoteAddr;
+            if (!remote.lpSockaddr || remote.iSockaddrLength < sizeof(peer)) continue;
+            auto resolved = reinterpret_cast<const SOCKADDR_BTH*>(remote.lpSockaddr);
+            if (resolved->addressFamily == AF_BTH && resolved->btAddr == phone && resolved->port >= 1 && resolved->port <= 30) {
+                peer.port = resolved->port;
+                return peer;
+            }
+        }
+    }
+}
+
 void Stream(BTH_ADDR phone) {
     Socket socket{::socket(AF_BTH, SOCK_STREAM, BTHPROTO_RFCOMM)};
     if (socket.value == INVALID_SOCKET) SocketError(WSAGetLastError());
     ULONG on = 1;
     if (setsockopt(socket.value, SOL_RFCOMM, SO_BTH_ENCRYPT, reinterpret_cast<const char*>(&on), sizeof(on))) SocketError(WSAGetLastError());
     if (ioctlsocket(socket.value, FIONBIO, &on)) SocketError(WSAGetLastError());
-    SOCKADDR_BTH peer{};
-    peer.addressFamily = AF_BTH;
-    peer.btAddr = phone;
-    peer.serviceClassId = serviceId;
+    auto peer = ResolvePeer(phone);
+    if (stopping) throw E_ABORT;
     if (connect(socket.value, reinterpret_cast<SOCKADDR*>(&peer), sizeof(peer))) {
         int error = WSAGetLastError();
         if (error != WSAEWOULDBLOCK && error != WSAEINPROGRESS) SocketError(error);
@@ -130,20 +170,68 @@ void Stream(BTH_ADDR phone) {
     }
     Capture(socket.value);
 }
+// Enumerate Classic Bluetooth pairing records without a discovery inquiry. A
+// paired phone can accept RFCOMM connections while it is not discoverable.
+BTH_ADDR ChoosePhone(HWND owner) {
+    BLUETOOTH_DEVICE_SEARCH_PARAMS search{sizeof(search)};
+    search.fReturnAuthenticated = TRUE;
+    search.fReturnRemembered = TRUE;
+    search.fReturnConnected = TRUE;
+    BLUETOOTH_DEVICE_INFO device{sizeof(device)};
+    std::vector<BLUETOOTH_DEVICE_INFO> paired;
+    auto handle = BluetoothFindFirstDevice(&search, &device);
+    DWORD error = handle ? ERROR_SUCCESS : GetLastError();
+    if (handle) {
+        do {
+            if (device.fAuthenticated || device.fRemembered) paired.push_back(device);
+        } while (BluetoothFindNextDevice(handle, &device));
+        error = GetLastError();
+        BluetoothFindDeviceClose(handle);
+    }
+    if (error != ERROR_NO_MORE_ITEMS && error != ERROR_SUCCESS) Check(HRESULT_FROM_WIN32(error));
+
+    std::stable_sort(paired.begin(), paired.end(), [](const auto& a, const auto& b) {
+        return static_cast<bool>(a.fConnected) > static_cast<bool>(b.fConnected);
+    });
+    std::vector<std::wstring> labels;
+    std::vector<TASKDIALOG_BUTTON> buttons;
+    labels.reserve(paired.size());
+    for (auto const& item : paired) {
+        wchar_t address[20];
+        auto b = item.Address.rgBytes;
+        swprintf_s(address, L"%02X:%02X:%02X:%02X:%02X:%02X", b[5], b[4], b[3], b[2], b[1], b[0]);
+        labels.push_back(std::wstring(item.szName) + L"\n" + address);
+        buttons.push_back({100 + static_cast<int>(buttons.size()), labels.back().c_str()});
+    }
+    const bool chinese = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
+    TASKDIALOGCONFIG ui{sizeof(ui)};
+    ui.hwndParent = owner;
+    ui.pszWindowTitle = L"AudioPlaybackConnector";
+    ui.pszMainInstruction = chinese ? L"选择运行 APC Receiver 的手机" : L"Choose the phone running APC Receiver";
+    if (paired.empty()) ui.pszContent = chinese ? L"未找到已配对设备。请先在 Windows 蓝牙设置中配对手机。" :
+        L"No paired devices found. Pair the phone in Windows Bluetooth settings first.";
+    ui.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT;
+    ui.dwCommonButtons = TDCBF_CANCEL_BUTTON;
+    ui.cButtons = static_cast<UINT>(buttons.size());
+    ui.pButtons = buttons.data();
+    int selected = IDCANCEL;
+    Check(TaskDialogIndirect(&ui, &selected, nullptr, nullptr));
+    if (selected < 100 || static_cast<size_t>(selected - 100) >= paired.size()) return 0;
+    return paired[selected - 100].Address.ullLong;
+}
+
 }
 
 bool StartReversePlayback(HWND owner) {
     if (worker.joinable()) return false;
-    BLUETOOTH_SELECT_DEVICE_PARAMS picker{};
-    picker.dwSize = sizeof(picker);
-    picker.hwndParent = owner;
-    wchar_t prompt[] = L"Select the paired Android phone running APC Receiver.";
-    picker.pszInfo = prompt;
-    picker.fShowAuthenticated = TRUE;
-    picker.cNumDevices = 0;
-    if (!BluetoothSelectDevices(&picker)) return false;
-    BTH_ADDR phone = picker.cNumDevices ? picker.pDevices[0].Address.ullLong : 0;
-    BluetoothSelectDevicesFree(&picker);
+    BTH_ADDR phone = 0;
+    try { phone = ChoosePhone(owner); }
+    catch (HRESULT hr) {
+        wchar_t message[128];
+        swprintf_s(message, L"Could not list paired Bluetooth devices (0x%08X).", static_cast<unsigned>(hr));
+        MessageBoxW(owner, message, L"AudioPlaybackConnector", MB_OK | MB_ICONWARNING);
+        return false;
+    }
     if (!phone) return false;
     stopping = false;
     worker = std::thread([owner, phone] {
