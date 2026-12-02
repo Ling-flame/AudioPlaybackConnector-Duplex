@@ -9,6 +9,7 @@ constexpr UINT WM_REVERSE_FORMAT = WM_APP + 5;
 struct ReversePeer {
     unsigned long long address;
     std::wstring name, displayAddress;
+    bool phoneLike;
 };
 std::vector<ReversePeer> PairedReceivers();
 bool StartReversePlayback(HWND owner, unsigned long long phone);

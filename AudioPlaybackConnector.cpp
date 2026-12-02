@@ -5,6 +5,7 @@
 static unsigned reverseFormat = 0;
 static unsigned long long reversePeer = 0;
 static bool reverseActive = false;
+static unsigned long long nextReceiver = 0;
 
 LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
 void SetupFlyout();
@@ -185,6 +186,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 		reverseActive = false;
 		reversePeer = 0;
         reverseFormat = 0;
+        if (nextReceiver) {
+            auto next = std::exchange(nextReceiver, 0);
+            reverseActive = StartReversePlayback(g_hWnd, next);
+            if (reverseActive) reversePeer = next;
+        }
         RefreshPanel();
 		if (FAILED(static_cast<HRESULT>(lParam)))
 		{

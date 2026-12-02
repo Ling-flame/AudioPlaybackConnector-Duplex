@@ -468,7 +468,8 @@ std::vector<ReversePeer> PairedReceivers() {
         wchar_t address[20];
         auto b = item.Address.rgBytes;
         swprintf_s(address, L"%02X:%02X:%02X:%02X:%02X:%02X", b[5], b[4], b[3], b[2], b[1], b[0]);
-        devices.push_back({item.Address.ullLong, item.szName, address});
+        unsigned major = (item.ulClassofDevice >> 8) & 31;
+        devices.push_back({item.Address.ullLong, item.szName, address, major == 1 || major == 2 || major == 0 || major == 31});
     }
     return devices;
 }

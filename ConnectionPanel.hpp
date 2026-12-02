@@ -9,7 +9,7 @@ static DesktopWindowXamlSource panelSource{nullptr};
 static StackPanel panelRows{nullptr};
 static TextBlock panelTitle{nullptr}, panelSubtitle{nullptr}, panelMessage{nullptr};
 static Button panelSwitch{nullptr};
-static bool sendingPage;
+static bool sendingPage, showOtherReceivers;
 static unsigned panelGeneration;
 static std::wstring panelError;
 static std::vector<DeviceInformation> sources;
@@ -82,14 +82,21 @@ static void RefreshPanel() {
     panelSwitch.Content(winrt::box_value(sendingPage ? UI(L"‹  返回",L"‹  Back") : UI(L"连接安卓  ›",L"Connect Android  ›")));
     if (sendingPage) {
         static const wchar_t* formats[] = {L"",L"APC1 · PCM μ-law",L"ADPCM · 196 kb/s",L"ADPCM · 49 kb/s",L"MP3 · 48 kb/s",L"MP3 · 40 kb/s",L"Opus · 48 kb/s",L"Opus · 40 kb/s"};
+        bool others = false;
         for (const auto& peer : receivers) {
+            if (!peer.phoneLike && peer.address != reversePeer) {
+                others = true;
+                if (!showOtherReceivers) continue;
+            }
             bool current = reverseActive && reversePeer == peer.address;
             std::wstring detail = peer.displayAddress;
             if (current) detail += std::wstring(L"   ·   ") + (reverseFormat < ARRAYSIZE(formats) && reverseFormat ? formats[reverseFormat] : _(L"Connecting"));
-            AddDeviceRow(winrt::hstring(peer.name), winrt::hstring(detail), current ? UI(L"停止",L"Stop") : UI(L"发送",L"Send"), current, [peer, current] {
-                if (current) { StopReversePlayback(); return; }
+            AddDeviceRow(winrt::hstring(peer.name), winrt::hstring(detail), current ? UI(L"停止",L"Stop") : reverseActive ? UI(L"切换",L"Switch") : UI(L"发送",L"Send"), current, [peer, current] {
+                if (current) { nextReceiver = 0; StopReversePlayback(); return; }
                 if (reverseActive) {
-                    panelError = UI(L"请先停止当前发送，再选择其他手机。",L"Stop the current stream before selecting another phone.");
+                    nextReceiver = peer.address;
+                    panelError = UI(L"正在切换接收设备…",L"Switching receiver…");
+                    StopReversePlayback();
                 } else {
                     panelError.clear();
                     reverseActive = StartReversePlayback(g_hWnd, peer.address);
@@ -97,6 +104,12 @@ static void RefreshPanel() {
                 }
                 RefreshPanel();
             });
+        }
+        if (others) {
+            Button more;
+            more.Content(winrt::box_value(showOtherReceivers ? UI(L"收起其他设备",L"Hide other devices") : UI(L"其他已配对设备",L"Other paired devices")));
+            more.Click([](auto const&,auto const&) { showOtherReceivers = !showOtherReceivers; RefreshPanel(); });
+            panelRows.Children().Append(more);
         }
     } else {
         for (auto const& device : sources) {
@@ -213,7 +226,7 @@ static void ShowConnectionPanel() {
         int height = (std::min)(LONG(MulDiv(410,dpi,96)),r.bottom-r.top);
         SetWindowPos(panelWindow,HWND_TOPMOST,std::clamp<LONG>(p.x-width+24,r.left,r.right-width),std::clamp<LONG>(p.y-height-8,r.top,r.bottom-height),width,height,SWP_SHOWWINDOW);
         ShowWindow(panelChild,SW_SHOW); SetForegroundWindow(panelWindow);
-        sendingPage = false;
+        sendingPage = false; showOtherReceivers = false;
         LoadPanelDevices();
     } catch (...) {
         LOG_CAUGHT_EXCEPTION();
