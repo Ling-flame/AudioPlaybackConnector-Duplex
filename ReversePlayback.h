@@ -13,6 +13,7 @@ struct ReversePeer {
     std::wstring name, displayAddress;
     bool phoneLike;
 };
+bool HasReverseVirtualOutput();
 std::vector<ReversePeer> PairedReceivers();
 bool StartReversePlayback(HWND owner, unsigned long long phone, bool preferVirtual);
 void StopReversePlayback();

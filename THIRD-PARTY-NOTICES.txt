@@ -206,3 +206,7 @@ https://datatracker.ietf.org/ipr/1914/
 
 Broadcom Corporation:
 https://datatracker.ietf.org/ipr/1526/
+
+VB-CABLE by VB-Audio (bundled Windows driver package)
+VB-CABLE is donationware. Contributions are welcome at https://www.vb-cable.com/.
+The original package includes its own license. Distribution and professional deployment terms: https://vb-audio.com/Services/licensing.htm

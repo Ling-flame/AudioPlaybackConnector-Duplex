@@ -2,6 +2,7 @@
 #include <winrt/Windows.UI.Xaml.Media.h>
 #include <winrt/Windows.UI.h>
 #include <dwmapi.h>
+#include "BundledCable.hpp"
 #pragma comment(lib, "dwmapi")
 
 static HWND panelWindow, panelChild;
@@ -15,6 +16,7 @@ static TextBlock receiverMessage{nullptr};
 static void RefreshPanel();
 static bool sendingPage, showOtherReceivers;
 static unsigned panelGeneration;
+static bool offerCableSetup, cableSetupBusy;
 static std::wstring panelError;
 static std::vector<DeviceInformation> sources;
 static std::vector<ReversePeer> receivers;
@@ -35,6 +37,29 @@ static TextBlock PanelText(winrt::hstring const& value, double size, unsigned co
     text.Foreground(Brush(color));
     text.TextTrimming(TextTrimming::CharacterEllipsis);
     return text;
+}
+
+static winrt::fire_and_forget InstallCable() {
+    if (cableSetupBusy) co_return;
+    cableSetupBusy = true;
+    RefreshPanel();
+    co_await winrt::resume_background();
+    HRESULT result = S_OK;
+    bool available = false;
+    try {
+        bundled_cable::install();
+        available = HasReverseVirtualOutput();
+    } catch (...) { result = winrt::to_hresult(); }
+    if (!(co_await WindowThread{})) co_return;
+    cableSetupBusy = false;
+    if (SUCCEEDED(result)) {
+        offerCableSetup = !available;
+        panelError = available ? UI(L"虚拟输出已就绪。",L"Virtual output is ready.") :
+            UI(L"安装程序已关闭。完成安装后请按提示重启电脑。",L"Setup closed. Restart Windows if the installer requested it.");
+    } else if (result != HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+        panelError = winrt::hresult_error(result).message().c_str();
+    }
+    RefreshPanel();
 }
 
 static bool ReceivingAudio() {
@@ -85,6 +110,13 @@ static void FillPanel(bool reverse, StackPanel const& rows, TextBlock const& mes
             mode.Content(winrt::box_value(preferVirtual ? UI(L"输出：优先仅手机", L"Output: Prefer phone only") : UI(L"输出：电脑和手机", L"Output: Mirror PC")));
             mode.Click([](auto const&, auto const&) { preferVirtual = !preferVirtual; RefreshPanel(); });
             rows.Children().Append(mode);
+            if (preferVirtual && (offerCableSetup || cableSetupBusy)) {
+                Button setup;
+                setup.Content(winrt::box_value(UI(L"安装内置虚拟声卡 · VB-CABLE",L"Install bundled VB-CABLE")));
+                setup.IsEnabled(!cableSetupBusy);
+                setup.Click([](auto const&, auto const&) { InstallCable(); });
+                rows.Children().Append(setup);
+            }
         }
         bool others = false;
         for (const auto& peer : receivers) {
@@ -160,8 +192,10 @@ static winrt::fire_and_forget LoadPanelDevices() {
     try {
         if (reverse) {
             co_await winrt::resume_background();
+            bool needsSetup = bundled_cable::resource() && !HasReverseVirtualOutput();
             auto list = PairedReceivers();
             if (!(co_await WindowThread{}) || generation != panelGeneration) co_return;
+            offerCableSetup = needsSetup;
             receivers = std::move(list);
         } else {
             auto list = co_await DeviceInformation::FindAllAsync(AudioPlaybackConnection::GetDeviceSelector());

@@ -11,6 +11,11 @@ if (!(Test-Path "$wil/include/wil/common.h")) {
     if ((Get-FileHash $package).Hash -ne 'FBC8F63269C99BC551E41E48D258B9F011BBF4A5C3FA3F706307D5EBCF70B087') { throw 'WIL checksum mismatch' }
     Expand-Archive -LiteralPath $package -DestinationPath $wil -Force
 }
+$cable = Join-Path $out 'VBCABLE_Driver_Pack46.zip'
+if (!(Test-Path -LiteralPath $cable)) {
+    Invoke-WebRequest 'https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip' -OutFile $cable
+}
+if ((Get-FileHash -LiteralPath $cable).Hash -ne 'BC44E8974191A5A2427D6C979E2DAB08DBB09925F3F435DFA2F0BA3E45B6EB90') { throw 'VB-CABLE checksum mismatch' }
 $opusVersion = '1.6.1'
 $archive = Join-Path $out "opus-$opusVersion.tar.gz"
 $opus = Join-Path $out "opus-$opusVersion"
@@ -35,6 +40,8 @@ try {
     }
     @(
         '#include <windows.h>'
+        'LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL'
+        '401 RCDATA "VBCABLE_Driver_Pack46.zip"'
         'LANGUAGE LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED'
         '1 YMO "zh_CN.ymo"'
         'LANGUAGE LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL'

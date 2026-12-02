@@ -17,6 +17,8 @@ Click outside the tray panel to dismiss it while playback continues.
 
 The send panel defaults to **Prefer phone only**. On connection, BlueDuplex tries Steam Streaming Speakers, then [VB-CABLE](https://vb-audio.com/Cable/) (CABLE Input). Either virtual playback device can carry Windows media exclusively to the phone. Choose a physical output to listen on the PC or choose the same virtual device to resume on the phone, all within the same Bluetooth session. Stopping or disconnecting restores the previous output if the virtual device is still selected. Apps with their own output overrides must be set to Default to follow the Windows selection.
 
+On PCs without a supported virtual output, choose **Install bundled VB-CABLE** before sending. The Windows release embeds the complete vendor package and can launch setup offline. Approve the administrator prompt, finish installation and restart Windows as directed. VB-CABLE by VB-Audio is donationware. Contributions are welcome at the [official site](https://www.vb-cable.com/).
+
 If the virtual device is unavailable, or you choose **Mirror PC** before sending, both devices play the current default output. The stream follows Windows output changes automatically. If you previously used the same phone as a Bluetooth source for the PC, disconnect that playback direction in the tray and select a local media output on the phone before reversing direction.
 
 When Android routes audio to Bluetooth headphones, BlueDuplex uses 48 kHz stereo Opus at 48 kbit/s. Congestion first reduces this to 40 kbit/s and can then trigger mono protection. The receiver displays the active codec and bitrate. Upgrade both ends to enable Opus.

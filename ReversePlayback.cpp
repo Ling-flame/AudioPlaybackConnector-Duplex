@@ -501,6 +501,12 @@ void Stream(BTH_ADDR phone, HWND ui, bool preferVirtual) {
 // paired phone can accept RFCOMM connections while it is not discoverable.
 }
 
+bool HasReverseVirtualOutput() {
+    ComPtr<IMMDeviceEnumerator> devices;
+    return SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices))) &&
+        !audio_route::OutputRoute(devices.Get()).virtualOutputs().empty();
+}
+
 std::vector<ReversePeer> PairedReceivers() {
     BLUETOOTH_DEVICE_SEARCH_PARAMS search{sizeof(search)};
     search.fReturnAuthenticated = TRUE;

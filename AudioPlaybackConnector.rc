@@ -70,8 +70,8 @@ END
 //
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 2,0,1,0
- PRODUCTVERSION 2,0,1,0
+ FILEVERSION 2,0,2,0
+ PRODUCTVERSION 2,0,2,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -88,12 +88,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Richard Yu"
             VALUE "FileDescription", "BlueDuplex"
-            VALUE "FileVersion", "2.0.1"
+            VALUE "FileVersion", "2.0.2"
             VALUE "InternalName", "BlueDuplex.exe"
             VALUE "LegalCopyright", "Copyright (C) 2020 Richard Yu"
             VALUE "OriginalFilename", "BlueDuplex.exe"
             VALUE "ProductName", "BlueDuplex"
-            VALUE "ProductVersion", "2.0.1"
+            VALUE "ProductVersion", "2.0.2"
         END
     END
     BLOCK "VarFileInfo"
