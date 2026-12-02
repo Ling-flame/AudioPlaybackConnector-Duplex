@@ -9,6 +9,10 @@ static DesktopWindowXamlSource panelSource{nullptr};
 static StackPanel panelRows{nullptr};
 static TextBlock panelTitle{nullptr}, panelSubtitle{nullptr}, panelMessage{nullptr};
 static Button panelSwitch{nullptr};
+static Flyout receiverFlyout{nullptr};
+static StackPanel receiverRows{nullptr};
+static TextBlock receiverMessage{nullptr};
+static void RefreshPanel();
 static bool sendingPage, showOtherReceivers;
 static unsigned panelGeneration;
 static std::wstring panelError;
@@ -39,7 +43,7 @@ static bool ReceivingAudio() {
     return false;
 }
 
-static void AddDeviceRow(winrt::hstring const& name, winrt::hstring const& detail,
+static void AddDeviceRow(StackPanel const& rows, bool reverse, winrt::hstring const& name, winrt::hstring const& detail,
                          const wchar_t* action, bool active, std::function<void()> click) {
     Grid line;
     for (int i = 0; i < 3; ++i) {
@@ -48,7 +52,7 @@ static void AddDeviceRow(winrt::hstring const& name, winrt::hstring const& detai
         line.ColumnDefinitions().Append(col);
     }
     FontIcon icon;
-    icon.Glyph(sendingPage ? L"\xE8EA" : L"\xE702");
+    icon.Glyph(reverse ? L"\xE8EA" : L"\xE702");
     icon.FontSize(23);
     icon.Foreground(Brush(active ? 0x48dfb4 : 0x6bcdf6));
     Border tile;
@@ -69,18 +73,12 @@ static void AddDeviceRow(winrt::hstring const& name, winrt::hstring const& detai
     card.CornerRadius({10,10,10,10}); card.Padding({14,12,14,12});
     card.Background(Brush(active ? 0x233a39 : 0x2b3038));
     card.BorderThickness({1,1,1,1}); card.BorderBrush(Brush(active ? 0x347e70 : 0x39414d));
-    card.Child(line); panelRows.Children().Append(card);
+    card.Child(line); rows.Children().Append(card);
 }
 
-static void RefreshPanel() {
-    if (g_nid.hWnd) UpdateNotifyIcon();
-    if (!panelRows || !IsWindowVisible(panelWindow)) return;
-    panelRows.Children().Clear();
-    panelTitle.Text(sendingPage ? UI(L"发送到安卓",L"Send to Android") : UI(L"连接",L"Connect"));
-    panelSubtitle.Text(sendingPage ? UI(L"电脑音频 → 手机   ·   Bluetooth RFCOMM",L"PC audio → phone   ·   Bluetooth RFCOMM")
-                                  : UI(L"手机音频 → 电脑   ·   A2DP",L"Phone audio → PC   ·   A2DP"));
-    panelSwitch.Content(winrt::box_value(sendingPage ? UI(L"‹  返回",L"‹  Back") : UI(L"连接安卓  ›",L"Connect Android  ›")));
-    if (sendingPage) {
+static void FillPanel(bool reverse, StackPanel const& rows, TextBlock const& message) {
+    rows.Children().Clear();
+    if (reverse) {
         static const wchar_t* formats[] = {L"",L"APC1 · PCM μ-law",L"ADPCM · 196 kb/s",L"ADPCM · 49 kb/s",L"MP3 · 48 kb/s",L"MP3 · 40 kb/s",L"Opus · 48 kb/s",L"Opus · 40 kb/s"};
         bool others = false;
         for (const auto& peer : receivers) {
@@ -91,7 +89,7 @@ static void RefreshPanel() {
             bool current = reverseActive && reversePeer == peer.address;
             std::wstring detail = peer.displayAddress;
             if (current) detail += std::wstring(L"   ·   ") + (reverseFormat < ARRAYSIZE(formats) && reverseFormat ? formats[reverseFormat] : _(L"Connecting"));
-            AddDeviceRow(winrt::hstring(peer.name), winrt::hstring(detail), current ? UI(L"停止",L"Stop") : reverseActive ? UI(L"切换",L"Switch") : UI(L"发送",L"Send"), current, [peer, current] {
+            AddDeviceRow(rows,true,winrt::hstring(peer.name), winrt::hstring(detail), current ? UI(L"停止",L"Stop") : reverseActive ? UI(L"切换",L"Switch") : UI(L"发送",L"Send"), current, [peer, current] {
                 if (current) { nextReceiver = 0; StopReversePlayback(); return; }
                 if (reverseActive) {
                     nextReceiver = peer.address;
@@ -109,7 +107,7 @@ static void RefreshPanel() {
             Button more;
             more.Content(winrt::box_value(showOtherReceivers ? UI(L"收起其他设备",L"Hide other devices") : UI(L"其他已配对设备",L"Other paired devices")));
             more.Click([](auto const&,auto const&) { showOtherReceivers = !showOtherReceivers; RefreshPanel(); });
-            panelRows.Children().Append(more);
+            rows.Children().Append(more);
         }
     } else {
         for (auto const& device : sources) {
@@ -118,7 +116,7 @@ static void RefreshPanel() {
             bool has = it != g_audioPlaybackConnections.end();
             auto detail = has ? (it->second->opening ? _(L"Connecting") : UI(L"已连接 · A2DP 接收",L"Connected · A2DP reception"))
                               : UI(L"已配对 · 接收手机音频",L"Paired · Receive phone audio");
-            AddDeviceRow(device.Name(), detail, has ? UI(L"断开",L"Disconnect") : UI(L"连接",L"Connect"), has, [device,id] {
+            AddDeviceRow(rows,false,device.Name(), detail, has ? UI(L"断开",L"Disconnect") : UI(L"连接",L"Connect"), has, [device,id] {
                 panelError.clear();
                 auto entry = g_audioPlaybackConnections.extract(id);
                 if (entry) {
@@ -129,10 +127,17 @@ static void RefreshPanel() {
             });
         }
     }
-    panelMessage.Text(!panelError.empty() ? panelError.c_str() : sendingPage ?
+    message.Text(!panelError.empty() && reverse == sendingPage ? panelError.c_str() : reverse ?
         UI(L"先在手机 BlueDuplex 中点「开始接收」，再选择手机发送。",L"Tap Listen in BlueDuplex on your phone before sending.") :
         sources.empty() ? UI(L"未发现音频源。可在蓝牙设置中配对手机。",L"No audio sources found. Pair your phone in Bluetooth settings.") :
         UI(L"要用手机收听电脑？点右上角「连接安卓」。",L"To listen on your phone, choose Connect Android."));
+}
+
+static void RefreshPanel() {
+    if (g_nid.hWnd) UpdateNotifyIcon();
+    if (!panelRows || !IsWindowVisible(panelWindow)) return;
+    FillPanel(false,panelRows,panelMessage);
+    if (sendingPage) FillPanel(true,receiverRows,receiverMessage);
 }
 
 static winrt::fire_and_forget LoadPanelDevices() {
@@ -207,7 +212,29 @@ static void ShowConnectionPanel() {
             panelSubtitle = root.FindName(L"Subtitle").as<TextBlock>();
             panelMessage = root.FindName(L"Message").as<TextBlock>();
             panelSwitch = root.FindName(L"Switch").as<Button>();
-            panelSwitch.Click([](auto const&,auto const&) {sendingPage = !sendingPage; LoadPanelDevices();});
+            panelTitle.Text(UI(L"连接", L"Connect"));
+            panelSubtitle.Text(UI(L"手机音频 → 电脑   ·   A2DP",L"Phone audio → PC   ·   A2DP"));
+            panelSwitch.Content(winrt::box_value(UI(L"连接安卓  ›",L"Connect Android  ›")));
+            auto secondary = XamlReader::Load(LR"(<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" RequestedTheme="Dark" Background="#222932" CornerRadius="10" Padding="14" Width="330" MaxHeight="360">
+<Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+<StackPanel><TextBlock x:Name="SendTitle" FontSize="19"/><TextBlock Text="Bluetooth RFCOMM" Foreground="#8AB9D4" Margin="0,3,0,12"/></StackPanel>
+<ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"><StackPanel Spacing="10"><StackPanel x:Name="Devices" Spacing="8"/><TextBlock x:Name="Hint" Foreground="#ACBBD0" TextWrapping="Wrap"/></StackPanel></ScrollViewer></Grid>)").as<Grid>();
+            secondary.FindName(L"SendTitle").as<TextBlock>().Text(UI(L"发送电脑音频到安卓", L"Send PC audio to Android"));
+            receiverRows = secondary.FindName(L"Devices").as<StackPanel>();
+            receiverMessage = secondary.FindName(L"Hint").as<TextBlock>();
+            receiverFlyout = Flyout();
+            receiverFlyout.Content(secondary);
+            receiverFlyout.ShouldConstrainToRootBounds(false);
+            receiverFlyout.Placement(winrt::Windows::UI::Xaml::Controls::Primitives::FlyoutPlacementMode::RightEdgeAlignedTop);
+            receiverFlyout.Closed([](auto const&, auto const&) {
+                sendingPage = false;
+                LoadPanelDevices();
+            });
+            panelSwitch.Click([](auto const&,auto const&) {
+                sendingPage = true;
+                LoadPanelDevices();
+                receiverFlyout.ShowAt(panelSwitch);
+            });
             auto settings = root.FindName(L"Settings").as<Button>();
             settings.Content(winrt::box_value(_(L"Bluetooth Settings")));
             settings.Click([](auto const&,auto const&) {winrt::Windows::System::Launcher::LaunchUriAsync(Uri(L"ms-settings:bluetooth"));});

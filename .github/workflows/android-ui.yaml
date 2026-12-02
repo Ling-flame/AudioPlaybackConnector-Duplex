@@ -22,7 +22,12 @@ jobs:
       - name: Exercise the installed interface
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n receiver -k "system-images;android-35;google_apis;x86_64"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force -n receiver -p "$ANDROID_AVD_HOME/receiver.avd" -d pixel_6 -k "system-images;android-35;google_apis;x86_64" </dev/null
+          test -s "$ANDROID_AVD_HOME/receiver.avd/config.ini"
+          printf 'avd.ini.encoding=UTF-8\npath=%s/receiver.avd\ntarget=android-35\n' "$ANDROID_AVD_HOME" > "$ANDROID_AVD_HOME/receiver.ini"
           adb start-server
           "$ANDROID_HOME/emulator/emulator" -avd receiver -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 2048 -cores 2 -partition-size 2048 >"$RUNNER_TEMP/emulator.log" 2>&1 &
           emulator_pid=$!

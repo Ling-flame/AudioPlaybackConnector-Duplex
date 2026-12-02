@@ -149,6 +149,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 	}
 
     if (panelSource) {
+        receiverFlyout = nullptr; receiverRows = nullptr; receiverMessage = nullptr;
         panelSource.Content(nullptr);
         panelRows = nullptr; panelTitle = nullptr; panelSubtitle = nullptr; panelMessage = nullptr; panelSwitch = nullptr;
         panelSource.Close(); panelSource = nullptr;
