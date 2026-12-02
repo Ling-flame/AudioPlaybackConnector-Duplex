@@ -23,9 +23,16 @@ jobs:
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n receiver -k "system-images;android-35;google_apis;x86_64"
-          "$ANDROID_HOME/emulator/emulator" -avd receiver -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect >"$RUNNER_TEMP/emulator.log" 2>&1 &
-          adb wait-for-device
-          timeout 360 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 3; done'
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -avd receiver -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 2048 -cores 2 -partition-size 2048 >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'tail -60 "$RUNNER_TEMP/emulator.log"' ERR
+          for attempt in $(seq 1 90); do
+            kill -0 "$emulator_pid"
+            if adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then break; fi
+            sleep 4
+          done
+          adb shell getprop sys.boot_completed | grep -q 1
           adb shell wm size 1080x2340
           adb shell wm density 420
           adb shell input keyevent 82
