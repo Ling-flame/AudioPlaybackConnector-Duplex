@@ -135,7 +135,8 @@ public final class ReceiverActivity extends Activity {
                 !status.isEmpty()?status:t("开始接收后，在电脑上选择本机即可播放。","Tap Listen, then select this phone on your PC."));
             return;
         }
-        computer.setText(t("来自 ","From ")+peer());format.setText(a.format);badge.setContentDescription(a.protocol);
+        String source=PlaybackService.sourceName;
+        computer.setText(source.isEmpty()?t("来自电脑","PC audio"):t("来自 ","From ")+source);format.setText(a.format);badge.setContentDescription(a.protocol);
         if(clock.getBase()!=a.since){clock.setBase(a.since);clock.start();}
         protocol.setText("●   LIVE  ·  "+a.protocol);
         values[0].setText(a.buffer+" ms");details[0].setText(a.stats==null?"AudioTrack":t("预存 ","Prefill ")+a.prefill+" ms");
@@ -151,7 +152,8 @@ public final class ReceiverActivity extends Activity {
         LinearLayout transport=box(false,0);transport.setGravity(Gravity.CENTER);
         Glyph bluetooth=new Glyph("bluetooth",BLUE);bluetooth.setBackground(shape(TINT,32,LINE));
         transport.addView(bluetooth,dp(34),dp(34));gap(transport,5);
-        transport.addView(text("RFCOMM",11,MUTED,false));map.addView(transport);
+        TextView transportName=text("RFCOMM",11,MUTED,false);transportName.setGravity(Gravity.CENTER);
+        transport.addView(transportName);map.addView(transport,dp(76),WRAP);
         endpoint(map,"phone",t("本机接收端","This phone"));gap(page,18);
         page.addView(text(t("已配对电脑","Paired computer"),13,MUTED,true));gap(page,7);
         LinearLayout row=box(true,16);row.setBackground(shape(WHITE,16,LINE));LinearLayout labels=box(false,0);
@@ -164,14 +166,14 @@ public final class ReceiverActivity extends Activity {
         FrameLayout halo=new FrameLayout(this);halo.setBackground(shape(0xffc9d9fc,100,0xffb6cafa));ring.addView(halo,new FrameLayout.LayoutParams(dp(148),dp(148),Gravity.CENTER));
         LinearLayout core=box(false,0);core.setGravity(Gravity.CENTER);core.setBackground(shape(BLUE,100,0));halo.addView(core,new FrameLayout.LayoutParams(dp(120),dp(120),Gravity.CENTER));
         core.addView(new Glyph("headphones",WHITE),dp(32),dp(32));gap(core,5);
-        String title=screen==1?t("停止接收","Stop"):t("开始接收","Listen");core.addView(text(title,18,WHITE,true));action(core,title,this::listen);
+        String title=screen==1?t("停止接收","Stop"):t("开始接收","Listen");TextView callToAction=text(title,18,WHITE,true);callToAction.setGravity(Gravity.CENTER);core.addView(callToAction);action(core,title,this::listen);
         page.addView(new View(this),new LinearLayout.LayoutParams(1,dp(18),1));
         note=text("",14,MUTED,false);note.setPadding(dp(15),dp(13),dp(15),dp(13));note.setBackground(shape(0xffedf2f9,14,LINE));page.addView(note);
     }
     private void endpoint(LinearLayout parent,String kind,String name){
         LinearLayout col=box(false,0);col.setGravity(Gravity.CENTER);Glyph g=new Glyph(kind,kind.equals("pc")?INK:BLUE);
         g.setBackground(shape(TINT,13,0));col.addView(g,dp(52),dp(52));gap(col,7);
-        TextView label=text(name,12,INK,true);label.setSingleLine(true);label.setEllipsize(android.text.TextUtils.TruncateAt.END);col.addView(label);
+        TextView label=text(name,12,INK,true);label.setGravity(Gravity.CENTER);label.setSingleLine(true);label.setEllipsize(android.text.TextUtils.TruncateAt.END);col.addView(label);
         grow(parent,col);
     }
     private TextView protocol;

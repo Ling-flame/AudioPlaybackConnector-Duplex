@@ -31,6 +31,7 @@ public final class DashboardCheck extends Instrumentation {
         try {
             String format = "Opus · 48 kHz · 48 kb/s · 2 ch";
             PlaybackService.active = true;
+            PlaybackService.sourceName = "Studio PC";
             PlaybackService.audio = new PlaybackService.AudioState("APC3", format,
                     SystemClock.elapsedRealtime()-12000, 30, 200, 2, new LiveBuffer.Stats(100,99,45,48,3), "");
             Activity activity = startActivitySync(new Intent(getTargetContext(), ReceiverActivity.class)

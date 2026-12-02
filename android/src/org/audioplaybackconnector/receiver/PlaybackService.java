@@ -16,6 +16,7 @@ public final class PlaybackService extends Service {
     static volatile boolean active;
     static volatile String status = "";
     static volatile AudioState audio;
+    static volatile String sourceName="";
     static volatile int peak;
     static volatile long levelTime;
     static final class AudioState {
@@ -68,6 +69,9 @@ public final class PlaybackService extends Service {
                 try (BluetoothSocket socket = server.accept()) {
                     if (!address.equalsIgnoreCase(socket.getRemoteDevice().getAddress())) continue;
                     synchronized (this) { if (stopped) return; peer = socket; }
+                    String name=null;
+                    try { name=socket.getRemoteDevice().getName(); } catch(SecurityException ignored) {}
+                    sourceName=name==null || name.isEmpty() ? address : name;
                     try { play(socket); }
                     catch (IOException ignored) { /* Socket closed. The listener accepts the next session. */ }
                     finally { synchronized (this) { peer = null; }
