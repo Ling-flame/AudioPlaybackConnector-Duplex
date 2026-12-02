@@ -49,7 +49,7 @@ std::mutex g_workMutex;
 std::deque<std::function<void()>> g_work;
 std::unordered_map<std::wstring, Session> g_audioPlaybackConnections;
 HICON g_hIconLight = nullptr;
-HICON g_hIconActive = nullptr;
+HICON g_hIconActive = nullptr, g_hIconActiveLight = nullptr;
 HICON g_hIconDark = nullptr;
 NOTIFYICONDATAW g_nid = {
 	.cbSize = sizeof(g_nid),

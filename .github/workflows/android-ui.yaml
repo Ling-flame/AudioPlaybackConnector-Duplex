@@ -32,6 +32,7 @@ jobs:
           adb install -g "$RUNNER_TEMP/test.apk"
           adb shell am start -W -n org.audioplaybackconnector.receiver/.ReceiverActivity
           python3 .github/check-android-ui.py
+          bash .github/check-dashboard.sh
       - uses: actions/upload-artifact@v4
         with:
           name: Android-interface

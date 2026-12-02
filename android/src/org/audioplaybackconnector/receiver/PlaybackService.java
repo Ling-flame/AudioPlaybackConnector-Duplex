@@ -47,7 +47,7 @@ public final class PlaybackService extends Service {
         notifications.createNotificationChannel(new NotificationChannel(CHANNEL, "PC audio", NotificationManager.IMPORTANCE_LOW));
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, ReceiverActivity.class),
             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        startForeground(1, new Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_media_play)
+        startForeground(1, new Notification.Builder(this, CHANNEL).setSmallIcon(getResources().getIdentifier("bridge_mono","drawable",getPackageName()))
             .setOngoing(true).setContentTitle("BlueDuplex").setContentText("Bluetooth audio from the selected PC").setContentIntent(open).build());
         active = true;
         status = "Waiting for PC / 等待电脑连接";

@@ -111,6 +111,7 @@ END
 201 ICON "icons/tray-dark.ico"
 202 ICON "icons/tray-light.ico"
 203 ICON "icons/tray-active.ico"
+204 ICON "icons/tray-active-light.ico"
 
 #endif    // Neutral resources
 /////////////////////////////////////////////////////////////////////////////

@@ -515,13 +515,14 @@ void SetupSvgIcon()
     g_hIconLight = icon(202);
     g_hIconDark = icon(201);
     g_hIconActive = icon(203);
+    g_hIconActiveLight = icon(204);
 }
 
 void UpdateNotifyIcon()
 {
 	DWORD value = 0, cbValue = sizeof(value);
 	LOG_IF_WIN32_ERROR(RegGetValueW(HKEY_CURRENT_USER, LR"(Software\Microsoft\Windows\CurrentVersion\Themes\Personalize)", L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &value, &cbValue));
-	g_nid.hIcon = (reverseFormat || ReceivingAudio()) ? g_hIconActive : value != 0 ? g_hIconLight : g_hIconDark;
+	g_nid.hIcon = (reverseFormat || ReceivingAudio()) ? (value ? g_hIconActiveLight : g_hIconActive) : value != 0 ? g_hIconLight : g_hIconDark;
 
 	if (!Shell_NotifyIconW(NIM_MODIFY, &g_nid))
 	{

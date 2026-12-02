@@ -1,3 +1,5 @@
+<img src="AudioPlaybackConnector.svg" width="68" height="68" alt="BlueDuplex">
+
 # BlueDuplex
 
 通过蓝牙在电脑上听手机，或在安卓手机上听电脑。项目包含 Windows 托盘程序和安卓接收端，反向播放使用蓝牙经典协议 RFCOMM，两台设备可以离线使用。

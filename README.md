@@ -1,3 +1,5 @@
+<img src="AudioPlaybackConnector.svg" width="68" height="68" alt="BlueDuplex">
+
 # BlueDuplex
 
 Play your phone on your Windows PC, or listen to your PC on an Android phone over Bluetooth. The Windows tray app and the Android receiver are both included in this repository. Reverse playback uses a paired Bluetooth Classic RFCOMM connection. It works offline and needs no microphone permission, virtual sound card or root access.

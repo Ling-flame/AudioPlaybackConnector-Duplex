@@ -134,20 +134,26 @@ public final class ReceiverActivity extends Activity {
     }
     private void standby(){
         LinearLayout map=box(true,16);map.setBackground(shape(WHITE,20,LINE));page.addView(map,MATCH,WRAP);
-        endpoint(map,"pc",peer()); TextView link=text("···  ᛒ  ···",19,BLUE,true);link.setGravity(Gravity.CENTER);map.addView(link);
+        endpoint(map,"pc",peer());
+        LinearLayout transport=box(false,0);transport.setGravity(Gravity.CENTER);
+        Glyph bluetooth=new Glyph("bluetooth",BLUE);bluetooth.setBackground(shape(TINT,32,LINE));
+        transport.addView(bluetooth,dp(34),dp(34));gap(transport,5);
+        transport.addView(text("RFCOMM",11,MUTED,false));map.addView(transport);
         endpoint(map,"phone",t("本机接收端","This phone"));gap(page,18);
         page.addView(text(t("已配对电脑","Paired computer"),13,MUTED,true));gap(page,7);
         LinearLayout row=box(true,16);row.setBackground(shape(WHITE,16,LINE));LinearLayout labels=box(false,0);
         labels.addView(text(peer(),18,INK,true));labels.addView(text(selected.isEmpty()?"Bluetooth RFCOMM":selected,12,MUTED,false));
         grow(row,labels);if(screen==0){row.addView(text("⌄",24,BLUE,false));action(row,t("选择已配对电脑","Choose a paired computer"),this::chooseDevice);}
-        page.addView(row,MATCH,WRAP);gap(page,22);
+        page.addView(row,MATCH,WRAP);
+        page.addView(new View(this),new LinearLayout.LayoutParams(1,dp(22),1));
         FrameLayout ring=new FrameLayout(this);ring.setBackground(shape(0xffe8efff,120,0xffcfddff));
         LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(dp(176),dp(176));rp.gravity=Gravity.CENTER_HORIZONTAL;page.addView(ring,rp);
         FrameLayout halo=new FrameLayout(this);halo.setBackground(shape(0xffc9d9fc,100,0xffb6cafa));ring.addView(halo,new FrameLayout.LayoutParams(dp(148),dp(148),Gravity.CENTER));
         LinearLayout core=box(false,0);core.setGravity(Gravity.CENTER);core.setBackground(shape(BLUE,100,0));halo.addView(core,new FrameLayout.LayoutParams(dp(120),dp(120),Gravity.CENTER));
         core.addView(new Glyph("headphones",WHITE),dp(32),dp(32));gap(core,5);
         String title=screen==1?t("停止接收","Stop"):t("开始接收","Listen");core.addView(text(title,18,WHITE,true));action(core,title,this::listen);
-        gap(page,18);note=text("",14,MUTED,false);note.setPadding(dp(15),dp(13),dp(15),dp(13));note.setBackground(shape(0xffedf2f9,14,LINE));page.addView(note);
+        page.addView(new View(this),new LinearLayout.LayoutParams(1,dp(18),1));
+        note=text("",14,MUTED,false);note.setPadding(dp(15),dp(13),dp(15),dp(13));note.setBackground(shape(0xffedf2f9,14,LINE));page.addView(note);
     }
     private void endpoint(LinearLayout parent,String kind,String name){
         LinearLayout col=box(false,0);col.setGravity(Gravity.CENTER);Glyph g=new Glyph(kind,kind.equals("pc")?INK:BLUE);
@@ -218,6 +224,7 @@ public final class ReceiverActivity extends Activity {
         Glyph(String k,int c){super(ReceiverActivity.this);kind=k;p.setColor(c);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(2);p.setStrokeCap(Paint.Cap.ROUND);}
         @Override protected void onDraw(Canvas c){c.save();c.scale(getWidth()/48f,getHeight()/48f);
             if(kind.equals("pc")){c.drawRoundRect(11,13,37,31,2,2,p);c.drawLine(24,31,24,35,p);c.drawLine(18,35,30,35,p);}
+            else if(kind.equals("bluetooth")){Path b=new Path();b.moveTo(17,17);b.lineTo(31,30);b.lineTo(23,37);b.lineTo(23,11);b.lineTo(31,18);b.lineTo(17,31);c.drawPath(b,p);}
             else if(kind.equals("phone")){c.drawRoundRect(17,10,31,37,2,2,p);c.drawLine(22,33,26,33,p);}
             else{p.setStrokeWidth(3);c.drawArc(7,6,41,40,180,180,false,p);c.drawRoundRect(7,23,15,37,3,3,p);c.drawRoundRect(33,23,41,37,3,3,p);}
             c.restore();}
