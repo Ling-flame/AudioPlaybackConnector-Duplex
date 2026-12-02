@@ -21,6 +21,9 @@ def find(label):
             if label in (node.get("text"), node.get("content-desc")):
                 return node
         time.sleep(1)
+    capture("failed-screen")
+    print(ET.tostring(root, encoding="unicode"), flush=True)
+    print(adb("logcat", "-b", "crash", "-d").decode(errors="replace"), flush=True)
     raise AssertionError(f"Missing {label!r}")
 
 

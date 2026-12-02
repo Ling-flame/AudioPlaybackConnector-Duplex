@@ -173,8 +173,40 @@ static winrt::fire_and_forget LoadPanelDevices() {
     RefreshPanel();
 }
 
+// Receive mouse button notifications while the panel is visible. Raw input leaves
+// the original click with its destination, including non-activating tray windows.
+static void ObservePanelClicks(HWND hwnd, bool visible) {
+    RAWINPUTDEVICE mouse{1, 2, static_cast<DWORD>(visible ? RIDEV_INPUTSINK : RIDEV_REMOVE), visible ? hwnd : nullptr};
+    LOG_LAST_ERROR_IF(!RegisterRawInputDevices(&mouse, 1, sizeof(mouse)));
+}
+
+static void DismissPanel(HWND hwnd) {
+    if (!IsWindowVisible(hwnd)) return;
+    ShowWindow(hwnd, SW_HIDE);
+    if (sendingPage && receiverFlyout) receiverFlyout.Hide();
+}
+
 static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
-    if (msg == WM_CLOSE || (msg == WM_KEYDOWN && w == VK_ESCAPE)) { ShowWindow(hwnd, SW_HIDE); return 0; }
+    if (msg == WM_SHOWWINDOW) ObservePanelClicks(hwnd, w != 0);
+    if (msg == WM_CLOSE || (msg == WM_KEYDOWN && w == VK_ESCAPE) || (msg == WM_ACTIVATEAPP && !w)) {
+        DismissPanel(hwnd);
+        return 0;
+    }
+    if (msg == WM_INPUT && IsWindowVisible(hwnd)) {
+        RAWINPUT input{};
+        UINT size = sizeof(input);
+        if (GetRawInputData(reinterpret_cast<HRAWINPUT>(l), RID_INPUT, &input, &size, sizeof(RAWINPUTHEADER)) == sizeof(input)
+                && input.header.dwType == RIM_TYPEMOUSE
+                && (input.data.mouse.usButtonFlags & (RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN |
+                    RI_MOUSE_MIDDLE_BUTTON_DOWN | RI_MOUSE_BUTTON_4_DOWN | RI_MOUSE_BUTTON_5_DOWN))) {
+            DWORD process = 0;
+            DWORD position = GetMessagePos();
+            POINT cursor{GET_X_LPARAM(position), GET_Y_LPARAM(position)};
+            GetWindowThreadProcessId(WindowFromPoint(cursor), &process);
+            // The secondary XAML flyout owns a separate window in our process.
+            if (process != GetCurrentProcessId()) DismissPanel(hwnd);
+        }
+    }
     if (msg == WM_SIZE && panelChild) MoveWindow(panelChild,0,0,LOWORD(l),HIWORD(l),TRUE);
     if (msg == WM_DPICHANGED) {
         auto r = reinterpret_cast<RECT*>(l);
@@ -206,7 +238,7 @@ static void ShowConnectionPanel() {
 <Grid><StackPanel><TextBlock Text="BlueDuplex" Foreground="#91ADC8" FontSize="12"/><TextBlock x:Name="Title" FontSize="26"/><TextBlock x:Name="Subtitle" Foreground="#B1C1D4" Margin="0,4,0,14"/></StackPanel>
 <Button x:Name="Switch" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,6,0,0" Background="#65C8F3" Foreground="#102238" CornerRadius="8" Padding="16,9"/></Grid>
 <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"><StackPanel Spacing="12"><StackPanel x:Name="Rows" Spacing="10"/><Border Background="#252A33" Padding="16" CornerRadius="10"><TextBlock x:Name="Message" Foreground="#B3C4D8" TextWrapping="Wrap"/></Border></StackPanel></ScrollViewer>
-<Grid Grid.Row="2" Margin="0,12,0,0" BorderThickness="0,1,0,0" BorderBrush="#39404A" Padding="0,12,0,0"><Button x:Name="Settings" HorizontalAlignment="Left" Background="Transparent" Foreground="#74D0FA"/><Button x:Name="Close" HorizontalAlignment="Right" CornerRadius="7" MinWidth="80"/></Grid></Grid>)").as<Grid>();
+<Grid Grid.Row="2" Margin="0,12,0,0" BorderThickness="0,1,0,0" BorderBrush="#39404A" Padding="0,12,0,0"><Button x:Name="Settings" HorizontalAlignment="Left" Background="Transparent" Foreground="#74D0FA"/></Grid></Grid>)").as<Grid>();
             panelRows = root.FindName(L"Rows").as<StackPanel>();
             panelTitle = root.FindName(L"Title").as<TextBlock>();
             panelSubtitle = root.FindName(L"Subtitle").as<TextBlock>();
@@ -228,7 +260,7 @@ static void ShowConnectionPanel() {
             receiverFlyout.Placement(winrt::Windows::UI::Xaml::Controls::Primitives::FlyoutPlacementMode::RightEdgeAlignedTop);
             receiverFlyout.Closed([](auto const&, auto const&) {
                 sendingPage = false;
-                LoadPanelDevices();
+                if (IsWindowVisible(panelWindow)) LoadPanelDevices();
             });
             panelSwitch.Click([](auto const&,auto const&) {
                 sendingPage = true;
@@ -238,9 +270,6 @@ static void ShowConnectionPanel() {
             auto settings = root.FindName(L"Settings").as<Button>();
             settings.Content(winrt::box_value(_(L"Bluetooth Settings")));
             settings.Click([](auto const&,auto const&) {winrt::Windows::System::Launcher::LaunchUriAsync(Uri(L"ms-settings:bluetooth"));});
-            auto close = root.FindName(L"Close").as<Button>();
-            close.Content(winrt::box_value(UI(L"关闭",L"Close")));
-            close.Click([](auto const&,auto const&) {ShowWindow(panelWindow,SW_HIDE);});
             panelSource.Content(root);
         }
         POINT p; GetCursorPos(&p);
