@@ -22,6 +22,7 @@ public final class ReceiverActivity extends Activity {
     private static final int MATCH=-1, WRAP=-2;
     private final List<BluetoothDevice> paired = new ArrayList<>();
     private String selected="";
+    private boolean bluetoothRestricted;
     private int screen=-1;
     private LinearLayout page;
     private TextView badge, format, note, computer;
@@ -79,19 +80,30 @@ public final class ReceiverActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();IntentFilter f=new IntentFilter(PlaybackService.UPDATE);
         if(Build.VERSION.SDK_INT>=33)registerReceiver(changes,f,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(changes,f);
-        loadDevices();
     }
+    @Override protected void onResume(){super.onResume();loadDevices();}
     @Override protected void onStop(){unregisterReceiver(changes);super.onStop();}
     @Override protected void onDestroy(){if(sheet!=null)sheet.dismiss();super.onDestroy();}
     @Override public void onRequestPermissionsResult(int r,String[] p,int[] result){super.onRequestPermissionsResult(r,p,result);loadDevices();}
     private void loadDevices(){
         paired.clear();BluetoothAdapter adapter=getSystemService(BluetoothManager.class).getAdapter();
-        if(allowed()&&adapter!=null&&adapter.isEnabled())paired.addAll(adapter.getBondedDevices());
+        bluetoothRestricted=false;
+        try {
+            if(allowed() && adapter!=null && adapter.isEnabled()) paired.addAll(adapter.getBondedDevices());
+        } catch(SecurityException denied) {
+            // A grant can change, or its Bluetooth app-op can still be restricted.
+            bluetoothRestricted=true;
+        }
         paired.sort((a,b)->name(a).compareToIgnoreCase(name(b)));
         if(!PlaybackService.active && device()==null)selected=paired.isEmpty()?"":paired.get(0).getAddress();
         render(true);
     }
-    private String name(BluetoothDevice d){String n=d.getName();return n==null||n.isEmpty()?d.getAddress():n;}
+    private String name(BluetoothDevice d){
+        try {
+            String n=d.getName();if(n!=null&&!n.isEmpty())return n;
+        } catch(SecurityException denied){ /* The address still identifies a known peer. */ }
+        return d.getAddress();
+    }
     private BluetoothDevice device(){for(BluetoothDevice d:paired)if(d.getAddress().equals(selected))return d;return null;}
     private String peer(){BluetoothDevice d=device();return d==null?(selected.isEmpty()?t("选择电脑","Select PC"):selected):name(d);}
     private void listen(){
@@ -118,6 +130,7 @@ public final class ReceiverActivity extends Activity {
             String status=PlaybackService.status;
             note.setText(next==1?t("等待电脑连接。在电脑托盘左键打开「连接安卓」，选择本机。","Listening. Open Connect Android in the PC tray and select this phone."):
                 !allowed()?t("点「开始接收」授权附近设备。","Tap Listen to allow nearby devices."):
+                bluetoothRestricted?t("蓝牙读取受限。请从设备选择页打开应用信息，检查附近设备权限。","Bluetooth access is restricted. Check Nearby devices in App info from the device picker."):
                 paired.isEmpty()?t("先开启蓝牙并在系统设置中配对电脑。","Enable Bluetooth and pair your computer in Settings."):
                 !status.isEmpty()?status:t("开始接收后，在电脑上选择本机即可播放。","Tap Listen, then select this phone on your PC."));
             return;
@@ -196,6 +209,7 @@ public final class ReceiverActivity extends Activity {
             item.setBackground(shape(chosen?TINT:WHITE,14,chosen?BLUE:LINE));item.addView(text(name(d),17,INK,true));item.addView(text(address,13,MUTED,false));
             action(item,name(d)+" "+address,()->{selected=address;getPreferences(MODE_PRIVATE).edit().putString("computer",address).apply();sheet.dismiss();render(true);});body.addView(item);gap(body,8);
         }
+        if(bluetoothRestricted)body.addView(button(t("应用信息","App info"),BLUE,TINT,()->appInfo(Uri.fromParts("package",getPackageName(),null))));
         body.addView(button(t("系统蓝牙设置","Bluetooth settings"),BLUE,TINT,()->open(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS))));
     }
     private boolean open(Intent intent){

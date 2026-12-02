@@ -39,6 +39,7 @@ def capture(name):
 find("BlueDuplex")
 find("Listen")
 capture("standby")
+adb("shell", "pm", "grant", "org.audioplaybackconnector.receiver", "android.permission.BLUETOOTH_CONNECT")
 tap("Choose a paired computer")
 find("Bluetooth settings")
 capture("paired-computers")
