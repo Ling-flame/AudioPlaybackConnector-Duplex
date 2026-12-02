@@ -13,6 +13,8 @@ Play your phone on your Windows PC, or listen to your PC on an Android phone ove
 3. Left-click the Windows tray icon, choose **Connect Android**, then **Send** next to your phone. Play audio on the computer. The mobile receiver accepts only the computer you selected.
 4. Use **Stop** in the Connect Android panel or **Stop** on the phone to end playback. If the Bluetooth link drops, leave the phone listening and select **Connect Android → Send** again.
 
+Click outside the tray panel to dismiss it while playback continues.
+
 This mirrors the Windows default multimedia output selected at the start of the stream. Windows continues normal local playback. After switching the Windows output device, stop and start sending again. If you previously used the same phone as a Bluetooth source for the PC, disconnect that playback direction in the tray and select a local media output on the phone before reversing direction.
 
 When Android routes audio to Bluetooth headphones, BlueDuplex uses 48 kHz stereo Opus at 48 kbit/s. Congestion first reduces this to 40 kbit/s and can then trigger mono protection. The receiver displays the active codec and bitrate. Upgrade both ends to enable Opus.

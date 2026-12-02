@@ -148,6 +148,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 		}
 	}
 
+    if (panelWindow) DismissPanel(panelWindow);
     if (panelSource) {
         receiverFlyout = nullptr; receiverRows = nullptr; receiverMessage = nullptr;
         panelSource.Content(nullptr);

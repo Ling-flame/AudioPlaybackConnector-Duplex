@@ -173,39 +173,32 @@ static winrt::fire_and_forget LoadPanelDevices() {
     RefreshPanel();
 }
 
-// Receive mouse button notifications while the panel is visible. Raw input leaves
-// the original click with its destination, including non-activating tray windows.
-static void ObservePanelClicks(HWND hwnd, bool visible) {
-    RAWINPUTDEVICE mouse{1, 2, static_cast<DWORD>(visible ? RIDEV_INPUTSINK : RIDEV_REMOVE), visible ? hwnd : nullptr};
-    LOG_LAST_ERROR_IF(!RegisterRawInputDevices(&mouse, 1, sizeof(mouse)));
+// A non-activating window (e.g. the taskbar) can receive a click without
+// sending WM_ACTIVATEAPP. Observe only button-down while the panel is open.
+static HHOOK panelClickObserver;
+static LRESULT CALLBACK OutsideButton(int code, WPARAM kind, LPARAM info) {
+    if (code == HC_ACTION && (kind == WM_LBUTTONDOWN || kind == WM_RBUTTONDOWN ||
+            kind == WM_MBUTTONDOWN || kind == WM_XBUTTONDOWN)) {
+        DWORD process = 0;
+        auto point = reinterpret_cast<const MSLLHOOKSTRUCT*>(info)->pt;
+        GetWindowThreadProcessId(WindowFromPoint(point), &process);
+        // Keep the secondary XAML flyout interactive. It owns another HWND.
+        if (process != GetCurrentProcessId()) PostMessageW(panelWindow, WM_CLOSE, 0, 0);
+    }
+    return CallNextHookEx(nullptr, code, kind, info);
 }
 
 static void DismissPanel(HWND hwnd) {
+    if (panelClickObserver) UnhookWindowsHookEx(std::exchange(panelClickObserver, nullptr));
     if (!IsWindowVisible(hwnd)) return;
     ShowWindow(hwnd, SW_HIDE);
     if (sendingPage && receiverFlyout) receiverFlyout.Hide();
 }
 
 static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
-    if (msg == WM_SHOWWINDOW) ObservePanelClicks(hwnd, w != 0);
     if (msg == WM_CLOSE || (msg == WM_KEYDOWN && w == VK_ESCAPE) || (msg == WM_ACTIVATEAPP && !w)) {
         DismissPanel(hwnd);
         return 0;
-    }
-    if (msg == WM_INPUT && IsWindowVisible(hwnd)) {
-        RAWINPUT input{};
-        UINT size = sizeof(input);
-        if (GetRawInputData(reinterpret_cast<HRAWINPUT>(l), RID_INPUT, &input, &size, sizeof(RAWINPUTHEADER)) == sizeof(input)
-                && input.header.dwType == RIM_TYPEMOUSE
-                && (input.data.mouse.usButtonFlags & (RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN |
-                    RI_MOUSE_MIDDLE_BUTTON_DOWN | RI_MOUSE_BUTTON_4_DOWN | RI_MOUSE_BUTTON_5_DOWN))) {
-            DWORD process = 0;
-            DWORD position = GetMessagePos();
-            POINT cursor{GET_X_LPARAM(position), GET_Y_LPARAM(position)};
-            GetWindowThreadProcessId(WindowFromPoint(cursor), &process);
-            // The secondary XAML flyout owns a separate window in our process.
-            if (process != GetCurrentProcessId()) DismissPanel(hwnd);
-        }
     }
     if (msg == WM_SIZE && panelChild) MoveWindow(panelChild,0,0,LOWORD(l),HIWORD(l),TRUE);
     if (msg == WM_DPICHANGED) {
@@ -282,6 +275,10 @@ static void ShowConnectionPanel() {
         int height = (std::min)(LONG(MulDiv(410,dpi,96)),r.bottom-r.top);
         SetWindowPos(panelWindow,HWND_TOPMOST,std::clamp<LONG>(p.x-width+24,r.left,r.right-width),std::clamp<LONG>(p.y-height-8,r.top,r.bottom-height),width,height,SWP_SHOWWINDOW);
         ShowWindow(panelChild,SW_SHOW); SetForegroundWindow(panelWindow);
+        if (!panelClickObserver) {
+            panelClickObserver = SetWindowsHookExW(WH_MOUSE_LL, OutsideButton, g_hInst, 0);
+            LOG_LAST_ERROR_IF(!panelClickObserver);
+        }
         sendingPage = false; showOtherReceivers = false;
         LoadPanelDevices();
     } catch (...) {
