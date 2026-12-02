@@ -11,6 +11,22 @@ if (!(Test-Path "$wil/include/wil/common.h")) {
     if ((Get-FileHash $package).Hash -ne 'FBC8F63269C99BC551E41E48D258B9F011BBF4A5C3FA3F706307D5EBCF70B087') { throw 'WIL checksum mismatch' }
     Expand-Archive -LiteralPath $package -DestinationPath $wil -Force
 }
+$opusVersion = '1.6.1'
+$archive = Join-Path $out "opus-$opusVersion.tar.gz"
+$opus = Join-Path $out "opus-$opusVersion"
+if (!(Test-Path -LiteralPath $archive)) {
+    Invoke-WebRequest "https://downloads.xiph.org/releases/opus/opus-$opusVersion.tar.gz" -OutFile $archive
+}
+if ((Get-FileHash $archive).Hash -ne '6FFCB593207BE92584DF15B32466ED64BBEC99109F007C82205F0194572411A1') { throw 'Opus checksum mismatch' }
+if (!(Test-Path "$opus/CMakeLists.txt")) {
+    tar -xf $archive -C $out
+    if ($LASTEXITCODE) { throw 'Opus extraction failed' }
+}
+$opusBuild = Join-Path $out "libopus-$opusVersion"
+cmake -S $opus -B $opusBuild -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DOPUS_STATIC_RUNTIME=ON
+if ($LASTEXITCODE) { throw 'Opus configuration failed' }
+cmake --build $opusBuild --target opus
+if ($LASTEXITCODE) { throw 'Opus build failed' }
 Push-Location $out
 try {
     foreach ($lang in 'zh_CN','zh_TW') {
@@ -30,6 +46,6 @@ try {
     if ($LASTEXITCODE) { throw 'Application resource build failed' }
     $sources = 'AudioPlaybackConnector.cpp','ReversePlayback.cpp','capture/WindowsAudioStreamPlatform.cpp','capture/AudioStreamRecoveryPolicy.cpp' |
         ForEach-Object { Join-Path $root $_ }
-    cl.exe /nologo /std:c++20 /EHsc /utf-8 /MT /O2 /bigobj /DUNICODE /D_UNICODE /DNDEBUG "/I$wil/include" /FeAudioPlaybackConnector64.exe @sources app.res lang.res /link /NODEFAULTLIB:oldnames.lib /SUBSYSTEM:WINDOWS /MANIFEST:EMBED "/MANIFESTINPUT:$root/AudioPlaybackConnector.manifest" uuid.lib kernel32.lib windowsapp.lib user32.lib shell32.lib comctl32.lib shlwapi.lib d2d1.lib d3d11.lib dxgi.lib gdi32.lib ole32.lib advapi32.lib
+    cl.exe /nologo /std:c++20 /EHsc /utf-8 /MT /O2 /bigobj /DUNICODE /D_UNICODE /DNDEBUG /DAPC_WITH_OPUS "/I$opus/include" "/I$wil/include" /FeAudioPlaybackConnector64.exe @sources "$opusBuild/opus.lib" app.res lang.res /link /NODEFAULTLIB:oldnames.lib /SUBSYSTEM:WINDOWS /MANIFEST:EMBED "/MANIFESTINPUT:$root/AudioPlaybackConnector.manifest" uuid.lib kernel32.lib windowsapp.lib user32.lib shell32.lib comctl32.lib shlwapi.lib d2d1.lib d3d11.lib dxgi.lib gdi32.lib ole32.lib advapi32.lib
     if ($LASTEXITCODE) { throw 'Windows build failed' }
 } finally { Pop-Location }

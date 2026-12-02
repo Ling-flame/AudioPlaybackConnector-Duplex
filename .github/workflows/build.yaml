@@ -12,10 +12,14 @@ jobs:
           arch: x64
       - shell: pwsh
         run: ./build-windows.ps1
+      - shell: pwsh
+        run: Copy-Item THIRD-PARTY-NOTICES.txt build/
       - uses: actions/upload-artifact@v4
         with:
           name: Windows-x64
-          path: build/AudioPlaybackConnector64.exe
+          path: |
+            build/AudioPlaybackConnector64.exe
+            build/THIRD-PARTY-NOTICES.txt
   android:
     runs-on: ubuntu-latest
     steps:

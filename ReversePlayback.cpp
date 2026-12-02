@@ -17,6 +17,9 @@
 #include "ReversePlayback.h"
 #include "LiveAudio.h"
 #include "HeadphoneMusic.h"
+#ifdef APC_WITH_OPUS
+#include "HeadphoneOpus.h"
+#endif
 #include <deque>
 #include <cstring>
 
@@ -111,6 +114,7 @@ class LiveSender {
     const bool autoRoute;
     bool compact = false;
     bool music = false;
+    bool opusRequested = false;
     bool available = true;
     bool adaptive = false;
     unsigned ceiling = 48;
@@ -145,9 +149,17 @@ public:
     bool headphoneMode() const { return compact; }
 
     bool musicMode() const { return music; }
+    unsigned musicWindow() const { return opusMode() ? 6u : 5u; } // 240 ms at either packet duration
     bool canOfferMusic() const { return available; }
     unsigned bitrate() const { return music ? ceiling : 0; }
-    BYTE capabilities() const { return 1 | fallbackReason; }
+    bool opusMode() const { return music && opusRequested; }
+    BYTE capabilities() const {
+#ifdef APC_WITH_OPUS
+        return 9 | fallbackReason;
+#else
+        return 1 | fallbackReason;
+#endif
+    }
     void stepDown(BYTE reason) {
         fallbackReason = reason;
         resetObservation();
@@ -157,7 +169,7 @@ public:
 
     template<size_t N> void queue(const std::array<BYTE,N>& block) {
         static_assert(N == 245 || N == 291);
-        if (pending.size() >= (music && adaptive ? 5u : (compact ? 2u : 3u))) {
+        if (pending.size() >= (music && adaptive ? musicWindow() : (compact ? 2u : 3u))) {
             resetObservation();
             // Preserve a partly written block to keep the byte stream aligned.
             if (music) {
@@ -178,21 +190,29 @@ public:
         if (n == 0 || (n < 0 && WSAGetLastError() != WSAEWOULDBLOCK))
             SocketError(n == 0 ? WSAECONNRESET : WSAGetLastError());
         for (int i = 0; i < n; ++i) {
-            if (autoRoute && (credits[i] >= 0x80 && credits[i] <= 0x84)) {
+            if (autoRoute && (credits[i] >= 0x80 && credits[i] <= 0x86)) {
                 compact = credits[i] != 0x80;
                 adaptive = credits[i] >= 0x83;
                 if (adaptive) adaptivePeer = true;
                 if (!compact) resetObservation();
-                if (credits[i] == 0x84) ceiling = 40;
+#ifdef APC_WITH_OPUS
+                opusRequested = credits[i] >= 0x85;
+#endif
+                if (credits[i] == 0x84 || credits[i] == 0x86) ceiling = 40;
                 music = credits[i] >= 0x82 && available;
                 continue;
             }
             if (!credits[i] || credits[i] > inFlight) SocketError(WSAEPROTONOSUPPORT);
             inFlight -= credits[i];
         }
-        while (inFlight < (music ? 5u : (compact ? 6u : 10u)) && !pending.empty()) {
+        while (inFlight < (music ? musicWindow() : (compact ? 6u : 10u)) && !pending.empty()) {
             const auto& block = pending.front();
-            int length = block[2] == 0xfd ? 243 : (block[2] == 0xfe ? 291 : 245);
+            int length = 245;
+            switch (block[2]) {
+            case 0xfe: length = 291; break;
+            case 0xfd: case 0xfc: length = 243; break;
+            case 0xfb: length = 203; break;
+            }
             int sent = send(socket, reinterpret_cast<const char*>(block.data()) + offset,
                             length - offset, 0);
             if (sent == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK) return;
@@ -215,30 +235,60 @@ void Capture(SOCKET socket) {
     ComPtr<IAudioCaptureClient> capture;
     Check(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator)));
     Check(enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, &endpoint));
-    Check(endpoint->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(client.GetAddressOf())));
     const Stream stream = NegotiateStream(socket);
     const bool live = stream != Stream::legacy;
     DWORD sampleRate = live ? apc2::rate : rate;
-    WAVEFORMATEX format{WAVE_FORMAT_PCM, 2, sampleRate, sampleRate * 4, 4, 16, 0};
     struct CaptureEvent {
         HANDLE value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         ~CaptureEvent() { if (value) CloseHandle(value); }
     } event;
     if (!event.value) Check(HRESULT_FROM_WIN32(GetLastError()));
-    Check(client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK |
-        AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 0, 0, &format, nullptr));
-    Check(client->GetService(IID_PPV_ARGS(&capture)));
-    Check(client->SetEventHandle(event.value));
-    Check(client->Start());
+    auto startCapture = [&](DWORD newRate) {
+        if (client) Check(client->Stop());
+        capture.Reset();
+        client.Reset();
+        sampleRate = newRate;
+        Check(endpoint->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(client.GetAddressOf())));
+        WAVEFORMATEX format{WAVE_FORMAT_PCM, 2, sampleRate, sampleRate * 4, 4, 16, 0};
+        Check(client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK |
+            AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 0, 0, &format, nullptr));
+        Check(client->GetService(IID_PPV_ARGS(&capture)));
+        Check(client->SetEventHandle(event.value));
+        Check(client->Start());
+    };
+    startCapture(sampleRate);
     SendAll(socket, stream == Stream::autoRoute ? "APC3" : (live ? "APC2" : "APC1"), 4);
     apc2::Encoder encoder;
     apc2::HeadphoneEncoder headphones;
     HeadphoneMusic musicEncoder;
+#ifdef APC_WITH_OPUS
+    HeadphoneOpus opusEncoder;
+#endif
     unsigned encodingRate = 0;
     LiveSender sender(stream == Stream::autoRoute);
     bool lastCompact = false;
     std::vector<char> encoded;
     while (!stopping) {
+        DWORD wantedRate = sender.opusMode() ? 48000 : (live ? apc2::rate : rate);
+        if (sampleRate != wantedRate) {
+            try {
+                startCapture(wantedRate);
+            } catch (HRESULT) {
+                if (!sender.opusMode()) throw;
+                // Some endpoints cannot provide the full-rate loopback format.
+                while (sender.musicMode()) sender.stepDown(4);
+                capture.Reset();
+                client.Reset();
+                startCapture(apc2::rate);
+            }
+            musicEncoder.stop();
+#ifdef APC_WITH_OPUS
+            opusEncoder.stop();
+#endif
+            encodingRate = 0;
+            encoder.discardPartial();
+            headphones.reset();
+        }
         UINT32 frames = 0;
         Check(capture->GetNextPacketSize(&frames));
         if (!frames) {
@@ -265,14 +315,31 @@ void Capture(SOCKET socket) {
             lastCompact = compact;
             if (sender.musicMode()) {
                 try {
-                    if (encodingRate != sender.bitrate()) {
-                        musicEncoder.stop();
-                        musicEncoder.start(sender.bitrate());
-                        encodingRate = sender.bitrate();
+                    auto emit = [&](const auto& block) {
+                        if (sender.bitrate() == encodingRate) sender.queue(block);
+                    };
+#ifdef APC_WITH_OPUS
+                    if (sender.opusMode()) {
+                        if (encodingRate != sender.bitrate()) {
+                            opusEncoder.start(sender.bitrate());
+                            encodingRate = sender.bitrate();
+                        }
+                        opusEncoder.encode(samples, frames, silent, emit);
+                    } else
+#endif
+                    {
+                        if (encodingRate != sender.bitrate()) {
+                            musicEncoder.stop();
+                            musicEncoder.start(sender.bitrate());
+                            encodingRate = sender.bitrate();
+                        }
+                        musicEncoder.encode(data, frames, silent, emit);
                     }
-                    musicEncoder.encode(data, frames, silent, [&](const auto& block) { if (sender.bitrate() == encodingRate) sender.queue(block); });
                 } catch (HRESULT) {
                     sender.stepDown(4);
+#ifdef APC_WITH_OPUS
+                    opusEncoder.stop();
+#endif
                     musicEncoder.stop();
                     encodingRate = 0;
                     headphones.reset();
@@ -283,7 +350,7 @@ void Capture(SOCKET socket) {
                 encodingRate = 0;
                 headphones.reset();
             }
-            if (!sender.musicMode()) {
+            if (!sender.musicMode() && sampleRate == apc2::rate) {
                 for (UINT32 i = 0; i < frames; ++i) {
                     int16_t left = silent ? 0 : samples[2*i], right = silent ? 0 : samples[2*i+1];
                     if (compact) {

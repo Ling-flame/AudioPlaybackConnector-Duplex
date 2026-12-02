@@ -13,7 +13,7 @@
 
 程序转发开始发送时的 Windows 默认多媒体输出，电脑本地继续正常播放。更换电脑输出设备后，请停止再发送。如果此前手机正在向这台电脑播放，请先在托盘中断开原方向，并将手机的媒体输出切回手机或接在手机上的耳机。
 
-两端升级到 Preview 7 后，手机扬声器和有线耳机使用 196 kb/s 立体声。切到蓝牙耳机后会尝试 48 kb/s MP3；遇到拥塞时先降到 **40 kb/s MP3 立体声**（24 kHz），持续恶化或系统编解码器故障时才使用独立编码的 12 kHz 单声道。手机切换媒体输出无需重连。
+两端升级到 Preview 8 后，手机切到蓝牙耳机会自动使用 **Opus 立体声**。电脑以 48 kHz 采集，手机以 48 kHz 解码播放。默认码率 48 kb/s，遇到拥塞先降到 40 kb/s，持续拥塞时可退到 12 kHz 单声道。手机会显示当前编码和码率。扬声器和有线耳机仍使用 196 kb/s 立体声，旧版可以协商原有格式。
 
 耳机音乐模式预存约 200 毫秒音频，欠载时可增到 260 毫秒，播放队列容量为 400 毫秒。预存量会增加声音延迟。电脑因发送队列拥塞退到单声道后，若约 30 秒内一直能跟上实时播放，会再次提供 40 kb/s 立体声，每次连接最多尝试恢复一次。手机自身持续欠载或解码失败触发的单声道保护保留到下次连接。
 
@@ -25,7 +25,7 @@
 
 ## 从源码构建
 
-- **Windows**：安装 Visual Studio C++ 桌面工作负载、Windows SDK 10.0.22621 或更高版本及 Python 3。在 x64 Developer PowerShell 中执行 `.\build-windows.ps1`，产物在 `build/AudioPlaybackConnector64.exe`。
+- **Windows**：安装 Visual Studio C++ 桌面工作负载、Windows SDK 10.0.22621 或更高版本、CMake、Ninja 及 Python 3。在 x64 Developer PowerShell 中执行 `.\build-windows.ps1`，产物在 `build/AudioPlaybackConnector64.exe`。
 - **Android**：设置 JDK 17 的 `JAVA_HOME` 和 Android SDK 的 `ANDROID_HOME`，安装 API 35 与 Build Tools 35.0.0，运行 `python android/build.py`。结果为未签名 APK，使用自有密钥签名后安装。签名命令见英文构建说明。
 
 原始托盘程序和音频会话恢复代码的作者与许可证见 [英文说明](README.md#license-and-credits)。

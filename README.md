@@ -13,13 +13,15 @@ Play your phone on your Windows PC, or listen to your PC on an Android phone ove
 
 This mirrors the Windows default multimedia output selected at the start of the stream. Windows continues normal local playback. After switching the Windows output device, stop and start sending again. If you previously used the same phone as a Bluetooth source for the PC, disconnect that playback direction in the tray and select a local media output on the phone before reversing direction.
 
+When Android routes audio to Bluetooth headphones, Preview 8 uses 48 kHz stereo Opus at 48 kbit/s. Congestion first reduces this to 40 kbit/s and can then trigger mono protection. The receiver displays the active codec and bitrate. Upgrade both ends to enable Opus.
+
 ## Phone → PC
 
 Pair the source, left-click the tray icon and select it. This direction uses Windows' native A2DP sink and works without the Android receiver. It includes connection retry and targeted recovery for a silent phone capture session.
 
 ## Build
 
-* **Windows x64** — Install Visual Studio 2022 or newer with the C++ desktop workload, Windows SDK 10.0.22621 or newer, and Python 3. Use an **x64 Developer PowerShell** and run `.\build-windows.ps1`. The executable is written to `build/AudioPlaybackConnector64.exe`. The script downloads a hash-pinned Microsoft WIL header package at build time.
+* **Windows x64** — Install Visual Studio 2022 or newer with the C++ desktop workload, Windows SDK 10.0.22621 or newer, CMake, Ninja, and Python 3. Use an **x64 Developer PowerShell** and run `.\build-windows.ps1`. The executable is written to `build/AudioPlaybackConnector64.exe`. The script downloads and verifies pinned WIL headers and libopus 1.6.1 at build time. The encoder is statically linked into the executable.
 * **Android** — Set `JAVA_HOME` to a JDK 17 installation and `ANDROID_HOME` to an Android SDK containing `platforms;android-35` and `build-tools;35.0.0`. Run `python android/build.py`. Sign `android/build/APC-Receiver-unsigned.apk` with Android SDK `apksigner sign --ks YOUR_KEYSTORE --out APC-Receiver.apk android/build/APC-Receiver-unsigned.apk` and check it with `apksigner verify --verbose APC-Receiver.apk`. Subsequent releases of the same Android app must use the same signing identity.
 
 ## Audio transport
@@ -35,6 +37,8 @@ Preview 6 adds an optional music mode to APC3. A sender advertises it with byte 
 Preview 7 peers negotiate adaptive stereo using bit 0 in the unused low nibble of the last mono byte. Commands 0x83 and 0x84 request adaptive stereo and its 40 kbit/s tier. The latter uses marker 0xfd and two 120-byte MP3 frames (243 bytes per 48 ms including the header). A fresh encoder starts a new sequence on tier changes. Receivers accept both packet sizes and retain the 48 or 40 kbit/s stereo mode across short stalls. The music playback queue holds 400 ms and primes with 200–260 ms. After sender congestion forces mono, the sender can reoffer 40 kbit/s once after 30 seconds of sustained near-real-time mono delivery. Permanent codec failures and handset-side protection do not trigger this retry. Previous receivers keep their original wire format.
 
 Older phone receivers continue to negotiate APC2 or APC1 with the new Windows sender. A pre-APC3 sender responds to the new receiver's APC3 request with APC1 (32 kHz stereo G.711 μ-law, 512 kbit/s). Bluetooth retransmission and handset audio routing also contribute to latency.
+
+Preview 8 advertises Opus in bit 3 of the same capability nibble. Controls 0x85 and 0x86 request stereo Opus at 48 or 40 kbit/s. Each packet contains a 16-bit little-endian sequence, marker 0xfc or 0xfb, then one 40 ms constant-size Opus frame (240 or 200 bytes). The sender captures at 48 kHz and the receiver uses the system Opus decoder with a 48 kHz stereo output track. Each packet receives one credit. Six outstanding packets give the same 240 ms window as five MP3 packets. Earlier peers still negotiate the legacy formats.
 
 ## License and credits
 

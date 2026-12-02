@@ -4,7 +4,10 @@ import java.util.concurrent.TimeUnit;
 
 /** A bounded queue of decoded 10 ms stereo blocks, with one reader and one player. */
 final class LiveBuffer {
-    private final short[][] blocks = new short[40][LiveAudio.FRAMES * 2];
+    static final int RATE = 48000;
+    static final int SAMPLES = RATE / 100 * 2;
+    private final short[][] blocks = new short[40][SAMPLES];
+    private short previousLeft, previousRight;
     private int head, count, dropped, arrivals;
     private boolean closed;
     private boolean music;
@@ -21,7 +24,7 @@ final class LiveBuffer {
     private long lastArrival, longestGap;
     private long lastReport = System.nanoTime();
 
-    synchronized void offer(short[] pcm, int offset) {
+    synchronized void offer(short[] pcm, int offset, boolean fullRate) {
         long now = System.nanoTime();
         if (lastArrival != 0) longestGap = Math.max(longestGap, now - lastArrival);
         lastArrival = now;
@@ -31,7 +34,18 @@ final class LiveBuffer {
             count--;
             dropped++;
         }
-        System.arraycopy(pcm, offset, blocks[(head + count) % blocks.length], 0, 2 * LiveAudio.FRAMES);
+        short[] dest = blocks[(head + count) % blocks.length];
+        if (fullRate) {
+            System.arraycopy(pcm, offset, dest, 0, SAMPLES);
+        } else {
+            for (int i = 0; i < SAMPLES; i += 4) {
+                short left = pcm[offset++], right = pcm[offset++];
+                dest[i] = (short)((previousLeft + left) / 2);
+                dest[i + 1] = (short)((previousRight + right) / 2);
+                dest[i + 2] = previousLeft = left;
+                dest[i + 3] = previousRight = right;
+            }
+        }
         count++;
         notifyAll();
     }
