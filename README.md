@@ -15,6 +15,12 @@ This mirrors the Windows default multimedia output selected at the start of the 
 
 When Android routes audio to Bluetooth headphones, Preview 8 uses 48 kHz stereo Opus at 48 kbit/s. Congestion first reduces this to 40 kbit/s and can then trigger mono protection. The receiver displays the active codec and bitrate. Upgrade both ends to enable Opus.
 
+### Background reception
+
+Android receiver 1.7 shows a one-time task-lock guide when you first start listening. Open Recents, long-press the APC Receiver card or open its menu, then tap the padlock if available. Tap **Got it** to dismiss the guide or **Background settings** to read it again. If screen-off playback frequently disconnects, use **Request exemption** to open the system battery optimization prompt. You can skip it and keep listening. Some phones also offer unrestricted battery use under **App info** and a recent-apps lock to protect against Clear all.
+
+If Android reclaims the process, the current audio stream closes. When Android restarts the foreground service, the receiver listens for the same PC. Select **Send PC audio to Android** again on the PC. After explicitly stopping the receiver or force-stopping the app, tap **Listen** on the phone to start a new session.
+
 ## Phone → PC
 
 Pair the source, left-click the tray icon and select it. This direction uses Windows' native A2DP sink and works without the Android receiver. It includes connection retry and targeted recovery for a silent phone capture session.

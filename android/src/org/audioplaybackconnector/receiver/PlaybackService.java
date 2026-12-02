@@ -25,20 +25,23 @@ public final class PlaybackService extends Service {
 
     @Override public IBinder onBind(Intent i) { return null; }
     @Override public int onStartCommand(Intent i, int flags, int startId) {
-        if (active) return START_NOT_STICKY;
+        if (active) return START_REDELIVER_INTENT;
         String address = i == null ? null : i.getStringExtra("computer");
-        if (!BluetoothAdapter.checkBluetoothAddress(address)) { stopSelf(); return START_NOT_STICKY; }
+        if (address == null || !BluetoothAdapter.checkBluetoothAddress(address) ||
+            (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED)) { stopSelf(); return START_NOT_STICKY; }
         NotificationManager notifications = getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(new NotificationChannel(CHANNEL, "PC audio", NotificationManager.IMPORTANCE_LOW));
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, ReceiverActivity.class),
             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         startForeground(1, new Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle("APC Receiver").setContentText("Bluetooth audio from the selected PC").setContentIntent(open).build());
+            .setOngoing(true).setContentTitle("APC Receiver").setContentText("Bluetooth audio from the selected PC").setContentIntent(open).build());
         active = true;
         status = "Waiting for PC / 等待电脑连接";
         notifyUi();
         new Thread(() -> receive(address), "RFCOMM audio").start();
-        return START_NOT_STICKY;
+        // On system restart Android supplies the same user-selected peer.
+        return START_REDELIVER_INTENT;
     }
     private void update(String value) {
         main.post(() -> { if (!stopped) { status = value; notifyUi(); } });
