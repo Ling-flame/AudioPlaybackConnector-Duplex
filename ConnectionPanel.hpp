@@ -80,6 +80,12 @@ static void FillPanel(bool reverse, StackPanel const& rows, TextBlock const& mes
     rows.Children().Clear();
     if (reverse) {
         static const wchar_t* formats[] = {L"",L"APC1 · PCM μ-law",L"ADPCM · 196 kb/s",L"ADPCM · 49 kb/s",L"MP3 · 48 kb/s",L"MP3 · 40 kb/s",L"Opus · 48 kb/s",L"Opus · 40 kb/s"};
+        if (!reverseActive) {
+            Button mode;
+            mode.Content(winrt::box_value(preferVirtual ? UI(L"输出：优先仅手机", L"Output: Prefer phone only") : UI(L"输出：电脑和手机", L"Output: Mirror PC")));
+            mode.Click([](auto const&, auto const&) { preferVirtual = !preferVirtual; RefreshPanel(); });
+            rows.Children().Append(mode);
+        }
         bool others = false;
         for (const auto& peer : receivers) {
             if (!peer.phoneLike && peer.address != reversePeer) {
@@ -97,7 +103,7 @@ static void FillPanel(bool reverse, StackPanel const& rows, TextBlock const& mes
                     StopReversePlayback();
                 } else {
                     panelError.clear();
-                    reverseActive = StartReversePlayback(g_hWnd, peer.address);
+                    reverseActive = StartReversePlayback(g_hWnd, peer.address, preferVirtual);
                     reversePeer = reverseActive ? peer.address : 0;
                 }
                 RefreshPanel();
@@ -128,6 +134,12 @@ static void FillPanel(bool reverse, StackPanel const& rows, TextBlock const& mes
         }
     }
     message.Text(!panelError.empty() && reverse == sendingPage ? panelError.c_str() : reverse ?
+        reverseActive && reverseFormat ? (reverseOutput == ReverseOutput::cable ?
+            UI(L"Windows 输出选 CABLE Input 时，声音发往手机。",L"Select CABLE Input in Windows to play on your phone.") :
+            reverseOutput == ReverseOutput::steam ?
+            UI(L"Windows 输出选 Steam Streaming Speakers 时，声音发往手机。",L"Select Steam Streaming Speakers in Windows to play on your phone.") :
+            preferVirtual ? UI(L"虚拟扬声器不可用，正同步播放电脑声音。",L"Virtual speakers unavailable. Mirroring PC audio.") :
+            UI(L"镜像中：手机跟随 Windows 默认输出。",L"Mirroring the Windows default output.")) :
         UI(L"先在手机 BlueDuplex 中点「开始接收」，再选择手机发送。",L"Tap Listen in BlueDuplex on your phone before sending.") :
         sources.empty() ? UI(L"未发现音频源。可在蓝牙设置中配对手机。",L"No audio sources found. Pair your phone in Bluetooth settings.") :
         UI(L"要用手机收听电脑？点右上角「连接安卓」。",L"To listen on your phone, choose Connect Android."));

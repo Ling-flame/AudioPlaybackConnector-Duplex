@@ -5,6 +5,8 @@
 static unsigned reverseFormat = 0;
 static unsigned long long reversePeer = 0;
 static bool reverseActive = false;
+static bool preferVirtual = true;
+static ReverseOutput reverseOutput = ReverseOutput::mirror;
 static unsigned long long nextReceiver = 0;
 
 LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
@@ -179,7 +181,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 			callback();
 		}
 		break;
-	case WM_REVERSE_FORMAT:
+	case WM_REVERSE_ROUTE:
+        reverseOutput = static_cast<ReverseOutput>(wParam);
+        RefreshPanel();
+        break;
+    case WM_REVERSE_FORMAT:
         reverseFormat = static_cast<unsigned>(wParam);
         RefreshPanel();
         break;
@@ -188,9 +194,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 		reverseActive = false;
 		reversePeer = 0;
         reverseFormat = 0;
+        reverseOutput = ReverseOutput::mirror;
         if (nextReceiver) {
             auto next = std::exchange(nextReceiver, 0);
-            reverseActive = StartReversePlayback(g_hWnd, next);
+            reverseActive = StartReversePlayback(g_hWnd, next, preferVirtual);
             if (reverseActive) reversePeer = next;
         }
         RefreshPanel();

@@ -15,7 +15,9 @@ Play your phone on your Windows PC, or listen to your PC on an Android phone ove
 
 Click outside the tray panel to dismiss it while playback continues.
 
-This mirrors the Windows default multimedia output selected at the start of the stream. Windows continues normal local playback. After switching the Windows output device, stop and start sending again. If you previously used the same phone as a Bluetooth source for the PC, disconnect that playback direction in the tray and select a local media output on the phone before reversing direction.
+The send panel defaults to **Prefer phone only**. On connection, BlueDuplex tries Steam Streaming Speakers, then [VB-CABLE](https://vb-audio.com/Cable/) (CABLE Input). Either virtual playback device can carry Windows media exclusively to the phone. Choose a physical output to listen on the PC or choose the same virtual device to resume on the phone, all within the same Bluetooth session. Stopping or disconnecting restores the previous output if the virtual device is still selected. Apps with their own output overrides must be set to Default to follow the Windows selection.
+
+If the virtual device is unavailable, or you choose **Mirror PC** before sending, both devices play the current default output. The stream follows Windows output changes automatically. If you previously used the same phone as a Bluetooth source for the PC, disconnect that playback direction in the tray and select a local media output on the phone before reversing direction.
 
 When Android routes audio to Bluetooth headphones, BlueDuplex uses 48 kHz stereo Opus at 48 kbit/s. Congestion first reduces this to 40 kbit/s and can then trigger mono protection. The receiver displays the active codec and bitrate. Upgrade both ends to enable Opus.
 
@@ -36,7 +38,7 @@ Pair the source, left-click the tray icon and select it. This direction uses Win
 
 ## Audio transport
 
-Windows captures the default multimedia output with event-driven WASAPI loopback. The Android receiver advertises the authenticated RFCOMM service `f02058d3-c548-47d4-8bff-c66935eaa723`. Upgrade both apps to use the live transport. The phone shows the negotiated mode, actual AudioTrack buffer size and playback underruns. The buffer readout is only the Android output buffer, not an end-to-end delay estimate.
+Windows captures the selected render endpoint with event-driven WASAPI loopback. The Android receiver advertises the authenticated RFCOMM service `f02058d3-c548-47d4-8bff-c66935eaa723`. Upgrade both apps to use the live transport. The phone shows the negotiated mode, actual AudioTrack buffer size and playback underruns. The buffer readout is only the Android output buffer, not an end-to-end delay estimate.
 
 The Preview 3/4 receiver sends the four ASCII bytes `APC2` on connection. A compatible sender replies `APC2` and sends independently decodable 10 ms blocks of 24 kHz stereo IMA ADPCM. Each 245-byte block starts with a little-endian signed 16-bit sample and an unsigned step index for the left channel, then the same fields for the right channel. The remaining 239 bytes carry left (high nibble) and right (low nibble) samples. Audio payload is 196 kbit/s. After every two blocks accepted by the receiver, the receiver returns one byte with value 2. The sender allows at most ten unacknowledged blocks and queues up to three blocks locally, discarding old unsent blocks when congested. Partial writes retain block alignment. Android receiver 1.2 acknowledges blocks on the Bluetooth reader thread, independently of the output writer. It requests a 30 ms AudioTrack buffer and primes a separate bounded queue with 60 ms of audio. Following underruns the prefill target can grow to 120 ms. The queue holds at most 160 ms and drops its oldest block on overflow. The receiver shows recent underrun increases, received blocks per second (100/s for continuous audio), peak interarrival gap and cumulative queue drops.
 

@@ -17,6 +17,7 @@
 #include <vector>
 #include "ReversePlayback.h"
 #include "LiveAudio.h"
+#include "AudioOutputRoute.hpp"
 #include "HeadphoneMusic.h"
 #ifdef APC_WITH_OPUS
 #include "HeadphoneOpus.h"
@@ -229,13 +230,12 @@ public:
     }
 };
 
-void Capture(SOCKET socket, HWND ui = nullptr) {
+void Capture(SOCKET socket, HWND ui = nullptr, bool preferVirtual = false) {
     ComPtr<IMMDeviceEnumerator> enumerator;
-    ComPtr<IMMDevice> endpoint;
     ComPtr<IAudioClient> client;
     ComPtr<IAudioCaptureClient> capture;
     Check(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator)));
-    Check(enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, &endpoint));
+    audio_route::OutputRoute route(enumerator.Get());
     const Stream stream = NegotiateStream(socket);
     const bool live = stream != Stream::legacy;
     DWORD sampleRate = live ? apc2::rate : rate;
@@ -244,20 +244,47 @@ void Capture(SOCKET socket, HWND ui = nullptr) {
         ~CaptureEvent() { if (value) CloseHandle(value); }
     } event;
     if (!event.value) Check(HRESULT_FROM_WIN32(GetLastError()));
-    auto startCapture = [&](DWORD newRate) {
-        if (client) Check(client->Stop());
+    std::wstring source;
+    auto resetCapture = [&] {
+        if (client) client->Stop();
         capture.Reset();
         client.Reset();
-        sampleRate = newRate;
-        Check(endpoint->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(client.GetAddressOf())));
-        WAVEFORMATEX format{WAVE_FORMAT_PCM, 2, sampleRate, sampleRate * 4, 4, 16, 0};
-        Check(client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK |
-            AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 0, 0, &format, nullptr));
-        Check(client->GetService(IID_PPV_ARGS(&capture)));
-        Check(client->SetEventHandle(event.value));
-        Check(client->Start());
+        source.clear();
     };
-    startCapture(sampleRate);
+    auto openCapture = [&](const std::wstring& id, DWORD newRate) {
+        if (id.empty()) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+        ComPtr<IMMDevice> endpoint;
+        HRESULT hr = enumerator->GetDevice(id.c_str(), &endpoint);
+        if (FAILED(hr)) return hr;
+        ComPtr<IAudioClient> next;
+        ComPtr<IAudioCaptureClient> reader;
+        hr = endpoint->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(next.GetAddressOf()));
+        if (FAILED(hr)) return hr;
+        WAVEFORMATEX format{WAVE_FORMAT_PCM, 2, newRate, newRate * 4, 4, 16, 0};
+        hr = next->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK |
+            AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 0, 0, &format, nullptr);
+        if (FAILED(hr)) return hr;
+        if (FAILED(hr = next->GetService(IID_PPV_ARGS(&reader)))) return hr;
+        if (FAILED(hr = next->SetEventHandle(event.value))) return hr;
+        if (FAILED(hr = next->Start())) return hr;
+        resetCapture();
+        client = std::move(next);
+        capture = std::move(reader);
+        source = id;
+        sampleRate = newRate;
+        return S_OK;
+    };
+    ReverseOutput output = ReverseOutput::mirror;
+    if (preferVirtual) {
+        for (const auto& candidate : route.virtualOutputs()) {
+            if (SUCCEEDED(openCapture(candidate.id, sampleRate)) && route.select(candidate.id)) {
+                output = candidate.kind;
+                break;
+            }
+        }
+    }
+    if (output == ReverseOutput::mirror) Check(openCapture(route.defaultId(), sampleRate));
+    if (ui) PostMessageW(ui, WM_REVERSE_ROUTE, static_cast<WPARAM>(output), 0);
     SendAll(socket, stream == Stream::autoRoute ? "APC3" : (live ? "APC2" : "APC1"), 4);
     apc2::Encoder encoder;
     apc2::HeadphoneEncoder headphones;
@@ -270,6 +297,19 @@ void Capture(SOCKET socket, HWND ui = nullptr) {
     bool lastCompact = false;
     std::vector<char> encoded;
     unsigned lastFormat = 0;
+    ULONGLONG nextDeviceCheck = 0;
+    auto invalidated = [](HRESULT hr) {
+        return hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_RESOURCES_INVALIDATED || hr == AUDCLNT_E_SERVICE_NOT_RUNNING;
+    };
+    auto validPacket = [&](HRESULT hr) {
+        if (invalidated(hr)) {
+            resetCapture();
+            nextDeviceCheck = 0;
+            return false;
+        }
+        Check(hr);
+        return true;
+    };
     while (!stopping) {
         unsigned format = !live ? 1 : !sender.headphoneMode() ? 2 : !sender.musicMode() ? 3 :
             (sender.opusMode() ? 6 : 4) + (sender.bitrate() == 40);
@@ -278,16 +318,35 @@ void Capture(SOCKET socket, HWND ui = nullptr) {
             lastFormat = format;
         }
         DWORD wantedRate = sender.opusMode() ? 48000 : (live ? apc2::rate : rate);
-        if (sampleRate != wantedRate) {
+        auto now = GetTickCount64();
+        if (now >= nextDeviceCheck && (route.pinned.empty() || !capture)) {
+            nextDeviceCheck = now + 400;
+            auto desired = route.pinned.empty() ? route.defaultId() : route.pinned;
+            if (!capture || desired != source) {
+                resetCapture();
+                auto hr = openCapture(desired, sampleRate);
+                if (hr == AUDCLNT_E_UNSUPPORTED_FORMAT && sender.opusMode()) {
+                    while (sender.musicMode()) sender.stepDown(4);
+                    sampleRate = apc2::rate;
+                    openCapture(desired, sampleRate);
+                    musicEncoder.stop();
+#ifdef APC_WITH_OPUS
+                    opusEncoder.stop();
+#endif
+                    encodingRate = 0;
+                }
+                // A temporarily unavailable endpoint is retried without closing the socket.
+            }
+        }
+        if (capture && sampleRate != wantedRate) {
             try {
-                startCapture(wantedRate);
-            } catch (HRESULT) {
+                Check(openCapture(std::wstring(source), wantedRate));
+            } catch (HRESULT hr) {
+                if (invalidated(hr)) { resetCapture(); nextDeviceCheck = 0; continue; }
                 if (!sender.opusMode()) throw;
                 // Some endpoints cannot provide the full-rate loopback format.
                 while (sender.musicMode()) sender.stepDown(4);
-                capture.Reset();
-                client.Reset();
-                startCapture(apc2::rate);
+                if (sampleRate != apc2::rate) Check(openCapture(std::wstring(source), apc2::rate));
             }
             musicEncoder.stop();
 #ifdef APC_WITH_OPUS
@@ -298,7 +357,7 @@ void Capture(SOCKET socket, HWND ui = nullptr) {
             headphones.reset();
         }
         UINT32 frames = 0;
-        Check(capture->GetNextPacketSize(&frames));
+        if (capture && !validPacket(capture->GetNextPacketSize(&frames))) continue;
         if (!frames) {
             if (live) sender.pump(socket);
             else {
@@ -311,7 +370,7 @@ void Capture(SOCKET socket, HWND ui = nullptr) {
         }
         BYTE* data = nullptr;
         DWORD flags = 0;
-        Check(capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr));
+        if (!validPacket(capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr))) continue;
         auto samples = reinterpret_cast<const int16_t*>(data);
         bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
         if (live) {
@@ -377,7 +436,7 @@ void Capture(SOCKET socket, HWND ui = nullptr) {
             for (size_t i = 0; i < encoded.size(); ++i)
                 encoded[i] = static_cast<char>(silent ? 0xff : EncodeSample(samples[i]));
         }
-        Check(capture->ReleaseBuffer(frames));
+        if (!validPacket(capture->ReleaseBuffer(frames))) continue;
         if (live) sender.pump(socket);
         else SendAll(socket, encoded.data(), static_cast<int>(encoded.size()));
     }
@@ -423,7 +482,7 @@ SOCKADDR_BTH ResolvePeer(BTH_ADDR phone) {
     }
 }
 
-void Stream(BTH_ADDR phone, HWND ui) {
+void Stream(BTH_ADDR phone, HWND ui, bool preferVirtual) {
     Socket socket{::socket(AF_BTH, SOCK_STREAM, BTHPROTO_RFCOMM)};
     if (socket.value == INVALID_SOCKET) SocketError(WSAGetLastError());
     ULONG on = 1;
@@ -436,7 +495,7 @@ void Stream(BTH_ADDR phone, HWND ui) {
         if (error != WSAEWOULDBLOCK && error != WSAEINPROGRESS) SocketError(error);
         WaitWritable(socket.value, 15000);
     }
-    Capture(socket.value, ui);
+    Capture(socket.value, ui, preferVirtual);
 }
 // Enumerate Classic Bluetooth pairing records without a discovery inquiry. A
 // paired phone can accept RFCOMM connections while it is not discoverable.
@@ -474,17 +533,17 @@ std::vector<ReversePeer> PairedReceivers() {
     return devices;
 }
 
-bool StartReversePlayback(HWND owner, unsigned long long phone) {
+bool StartReversePlayback(HWND owner, unsigned long long phone, bool preferVirtual) {
     if (worker.joinable() || !phone) return false;
     stopping = false;
-    worker = std::thread([owner, phone] {
+    worker = std::thread([owner, phone, preferVirtual] {
         HRESULT result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         if (SUCCEEDED(result)) {
             WSADATA data{};
             int error = WSAStartup(MAKEWORD(2, 2), &data);
             result = HRESULT_FROM_WIN32(error);
             if (!error) {
-                try { Stream(phone, owner); }
+                try { Stream(phone, owner, preferVirtual); }
                 catch (HRESULT hr) { result = hr; }
                 catch (...) { result = E_FAIL; }
                 WSACleanup();
