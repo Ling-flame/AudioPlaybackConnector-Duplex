@@ -3,6 +3,14 @@
 
 // Completion is posted to the owning window with an HRESULT in lParam.
 constexpr UINT WM_REVERSE_DONE = WM_APP + 4;
-bool StartReversePlayback(HWND owner);
+#include <string>
+#include <vector>
+constexpr UINT WM_REVERSE_FORMAT = WM_APP + 5;
+struct ReversePeer {
+    unsigned long long address;
+    std::wstring name, displayAddress;
+};
+std::vector<ReversePeer> PairedReceivers();
+bool StartReversePlayback(HWND owner, unsigned long long phone);
 void StopReversePlayback();
 void JoinReversePlayback();

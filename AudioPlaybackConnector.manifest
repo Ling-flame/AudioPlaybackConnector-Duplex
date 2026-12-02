@@ -6,7 +6,7 @@
     name="com.ysc3839.audioplaybackconnector"
     type="win32"
   />
-  <description>AudioPlaybackConnector</description>
+  <description>BlueDuplex</description>
   <dependency>
     <dependentAssembly>
       <assemblyIdentity

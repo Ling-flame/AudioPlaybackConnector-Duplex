@@ -15,6 +15,19 @@ public final class PlaybackService extends Service {
     static final String UPDATE = "org.audioplaybackconnector.receiver.UPDATE";
     static volatile boolean active;
     static volatile String status = "";
+    static volatile AudioState audio;
+    static volatile int peak;
+    static volatile long levelTime;
+    static final class AudioState {
+        final String protocol, format, reason;
+        final int buffer, prefill, underruns;
+        final LiveBuffer.Stats stats;
+        final long since;
+        AudioState(String protocol, String format, long since, int buffer, int prefill, int underruns, LiveBuffer.Stats stats, String reason) {
+            this.protocol = protocol; this.format = format; this.since = since; this.buffer = buffer;
+            this.prefill = prefill; this.underruns = underruns; this.stats = stats; this.reason = reason;
+        }
+    }
     private static final UUID SERVICE_ID = UUID.fromString("f02058d3-c548-47d4-8bff-c66935eaa723");
     private static final String CHANNEL = "playback";
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -35,7 +48,7 @@ public final class PlaybackService extends Service {
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, ReceiverActivity.class),
             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         startForeground(1, new Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_media_play)
-            .setOngoing(true).setContentTitle("APC Receiver").setContentText("Bluetooth audio from the selected PC").setContentIntent(open).build());
+            .setOngoing(true).setContentTitle("BlueDuplex").setContentText("Bluetooth audio from the selected PC").setContentIntent(open).build());
         active = true;
         status = "Waiting for PC / 等待电脑连接";
         notifyUi();
@@ -43,21 +56,23 @@ public final class PlaybackService extends Service {
         // On system restart Android supplies the same user-selected peer.
         return START_REDELIVER_INTENT;
     }
-    private void update(String value) {
-        main.post(() -> { if (!stopped) { status = value; notifyUi(); } });
+    private void update(String value, AudioState snapshot) {
+        main.post(() -> { if (!stopped) { audio = snapshot; status = value; notifyUi(); } });
     }
     private void receive(String address) {
         String error = "";
         try (BluetoothServerSocket server = getSystemService(BluetoothManager.class).getAdapter()
-                 .listenUsingRfcommWithServiceRecord("APC Receiver", SERVICE_ID)) {
+                 .listenUsingRfcommWithServiceRecord("BlueDuplex", SERVICE_ID)) {
             synchronized (this) { if (stopped) return; listener = server; }
             while (!stopped) {
                 try (BluetoothSocket socket = server.accept()) {
                     if (!address.equalsIgnoreCase(socket.getRemoteDevice().getAddress())) continue;
                     synchronized (this) { if (stopped) return; peer = socket; }
                     try { play(socket); }
-                    catch (IOException e) { if (!stopped) update("Disconnected. Waiting for PC / 已断开，等待电脑"); }
-                    finally { synchronized (this) { peer = null; } }
+                    catch (IOException ignored) { /* Socket closed. The listener accepts the next session. */ }
+                    finally { synchronized (this) { peer = null; }
+                        if (!stopped) update("Disconnected. Waiting for PC / 已断开，等待电脑", null);
+                    }
                 }
             }
         } catch (Exception e) { error = e.toString(); }
@@ -92,7 +107,8 @@ public final class PlaybackService extends Service {
                 playLive(socket, input, feedback, track, autoRoute);
             } else {
                 track.play();
-                update("Receiving PC audio / 正在接收电脑音频");
+                update("", new AudioState("APC1", "G.711 μ-law · 32 kHz · 512 kb/s", SystemClock.elapsedRealtime(),
+                        track.getBufferSizeInFrames() * 1000 / rate, 0, 0, null, ""));
                 byte[] encoded = new byte[640];
                 short[] pcm = new short[encoded.length];
                 while (!stopped) {
@@ -109,6 +125,10 @@ public final class PlaybackService extends Service {
     }
 
     private void writeAudio(AudioTrack track, short[] pcm) throws IOException {
+        int maximum = 0;
+        for (int i = 0; i < pcm.length; i += 7) maximum = Math.max(maximum, Math.abs((int)pcm[i]));
+        peak = maximum;
+        levelTime = SystemClock.elapsedRealtime();
         for (int offset = 0; offset < pcm.length && !stopped;) {
             int written = track.write(pcm, offset, pcm.length - offset, AudioTrack.WRITE_BLOCKING);
             if (written <= 0) throw new IOException("AudioTrack write failed: " + written);
@@ -240,6 +260,7 @@ public final class PlaybackService extends Service {
             int minimum = target;
             int previousUnderruns = track.getUnderrunCount();
             int reportBaseline = previousUnderruns;
+            long since = SystemClock.elapsedRealtime();
             long nextReport = 0;
             long nextRecovery = 0;
             boolean playing = false;
@@ -282,12 +303,11 @@ public final class PlaybackService extends Service {
                             badIntervals = 0;
                         }
                     } else { musicIntervals = 0; badIntervals = 0; }
-                    String mode = musicStream.get() ? "APC3 · 耳机立体声 " + (opusStream.get() ? "Opus " : "MP3 ") + rate + " kb/s" : autoRoute ? (compactStream.get() ? "APC3 · 耳机 49 kb/s" : "APC3 · 立体声 196 kb/s") : "APC2";
-                    update("Receiving PC audio / 正在接收电脑音频 · " + mode + "\nAudioTrack buffer " +
-                        track.getBufferSizeInFrames() * 1000 / track.getSampleRate() + " ms · prefill " +
-                        target * 10 + " ms\nunderruns " + underruns + " (+" + (underruns - reportBaseline) +
-                        ") · " + buffer.report() +
-                        (compactStream.get() && !reason.get().isEmpty() ? "\n回退原因 · " + reason.get() : ""));
+                    String format = musicStream.get() ? (opusStream.get() ? "Opus · 48 kHz" : "MP3 · 24 kHz") + " · " + rate + " kb/s · 2 ch" :
+                            compactStream.get() ? "IMA ADPCM · 12 kHz · 49 kb/s · 1 ch" : "IMA ADPCM · 24 kHz · 196 kb/s · 2 ch";
+                    update("", new AudioState(autoRoute ? "APC3" : "APC2", format, since,
+                            track.getBufferSizeInFrames() * 1000 / track.getSampleRate(), target * 10, underruns,
+                            buffer.report(), compactStream.get() ? reason.get() : ""));
                     reportBaseline = underruns;
                     nextReport = now + 2000;
                 }
@@ -307,6 +327,7 @@ public final class PlaybackService extends Service {
         stopped = true;
         try { if (listener != null) listener.close(); } catch (IOException ignored) {}
         try { if (peer != null) peer.close(); } catch (IOException ignored) {}
+        audio = null;
         active = false;
         if (status.startsWith("Waiting") || status.startsWith("Receiving") || status.startsWith("Disconnected")) status = "";
         notifyUi();

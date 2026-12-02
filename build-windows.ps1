@@ -46,6 +46,6 @@ try {
     if ($LASTEXITCODE) { throw 'Application resource build failed' }
     $sources = 'AudioPlaybackConnector.cpp','ReversePlayback.cpp','capture/WindowsAudioStreamPlatform.cpp','capture/AudioStreamRecoveryPolicy.cpp' |
         ForEach-Object { Join-Path $root $_ }
-    cl.exe /nologo /std:c++20 /EHsc /utf-8 /MT /O2 /bigobj /DUNICODE /D_UNICODE /DNDEBUG /DAPC_WITH_OPUS "/I$opus/include" "/I$wil/include" /FeAudioPlaybackConnector64.exe @sources "$opusBuild/opus.lib" app.res lang.res /link /NODEFAULTLIB:oldnames.lib /SUBSYSTEM:WINDOWS /MANIFEST:EMBED "/MANIFESTINPUT:$root/AudioPlaybackConnector.manifest" uuid.lib kernel32.lib windowsapp.lib user32.lib shell32.lib comctl32.lib shlwapi.lib d2d1.lib d3d11.lib dxgi.lib gdi32.lib ole32.lib advapi32.lib
+    cl.exe /nologo /std:c++20 /EHsc /utf-8 /MT /O2 /bigobj /DUNICODE /D_UNICODE /DNDEBUG /DAPC_WITH_OPUS "/I$opus/include" "/I$wil/include" /FeBlueDuplex.exe @sources "$opusBuild/opus.lib" app.res lang.res /link /NODEFAULTLIB:oldnames.lib /SUBSYSTEM:WINDOWS /MANIFEST:EMBED "/MANIFESTINPUT:$root/AudioPlaybackConnector.manifest" uuid.lib kernel32.lib windowsapp.lib user32.lib shell32.lib comctl32.lib shlwapi.lib d2d1.lib d3d11.lib dxgi.lib gdi32.lib ole32.lib advapi32.lib
     if ($LASTEXITCODE) { throw 'Windows build failed' }
 } finally { Pop-Location }

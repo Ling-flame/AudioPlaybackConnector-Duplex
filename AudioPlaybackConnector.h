@@ -27,7 +27,7 @@ Canvas g_xamlCanvas = nullptr;
 Flyout g_xamlFlyout = nullptr;
 MenuFlyout g_xamlMenu = nullptr;
 FocusState g_menuFocusState = FocusState::Unfocused;
-DevicePicker g_devicePicker = nullptr;
+
 struct PlaybackSession
 {
 	DeviceInformation device{ nullptr };
@@ -49,6 +49,7 @@ std::mutex g_workMutex;
 std::deque<std::function<void()>> g_work;
 std::unordered_map<std::wstring, Session> g_audioPlaybackConnections;
 HICON g_hIconLight = nullptr;
+HICON g_hIconActive = nullptr;
 HICON g_hIconDark = nullptr;
 NOTIFYICONDATAW g_nid = {
 	.cbSize = sizeof(g_nid),

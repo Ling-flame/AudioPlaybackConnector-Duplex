@@ -1,25 +1,25 @@
-# AudioPlaybackConnector Duplex
+# BlueDuplex
 
 Play your phone on your Windows PC, or listen to your PC on an Android phone over Bluetooth. The Windows tray app and the Android receiver are both included in this repository. Reverse playback uses a paired Bluetooth Classic RFCOMM connection. It works offline and needs no microphone permission, virtual sound card or root access.
 
-[简体中文](README.zh_CN.md) · [Download a release](https://github.com/Ling-flame/AudioPlaybackConnector-Duplex/releases)
+[简体中文](README.zh_CN.md) · [Download a release](https://github.com/Ling-flame/BlueDuplex/releases)
 
 ## PC → Android
 
-1. Pair the PC and phone in Bluetooth settings. Install **APC-Receiver.apk** on Android 8 or newer and run **AudioPlaybackConnector64.exe** on Windows 10 version 2004 or newer (x64).
-2. On the phone, open **APC Receiver**, grant Nearby Devices access if prompted, select the paired computer and tap **Listen**.
-3. Right-click the Windows tray icon, choose **Send PC audio to Android** and select the paired phone. Play audio on the computer. The mobile receiver accepts only the computer you selected.
-4. Use **Stop sending PC audio** in the tray or **Stop** on the phone to end playback. If the Bluetooth link drops, leave the phone listening and select **Send PC audio to Android** again.
+1. Pair the PC and phone in Bluetooth settings. Install **BlueDuplex.apk** on Android 8 or newer and run **BlueDuplex.exe** on Windows 10 version 2004 or newer (x64).
+2. On the phone, open **BlueDuplex**, grant Nearby Devices access if prompted, select the paired computer and tap **Listen**.
+3. Left-click the Windows tray icon, choose **Connect Android**, then **Send** next to your phone. Play audio on the computer. The mobile receiver accepts only the computer you selected.
+4. Use **Stop** in the Connect Android panel or **Stop** on the phone to end playback. If the Bluetooth link drops, leave the phone listening and select **Connect Android → Send** again.
 
 This mirrors the Windows default multimedia output selected at the start of the stream. Windows continues normal local playback. After switching the Windows output device, stop and start sending again. If you previously used the same phone as a Bluetooth source for the PC, disconnect that playback direction in the tray and select a local media output on the phone before reversing direction.
 
-When Android routes audio to Bluetooth headphones, Preview 8 uses 48 kHz stereo Opus at 48 kbit/s. Congestion first reduces this to 40 kbit/s and can then trigger mono protection. The receiver displays the active codec and bitrate. Upgrade both ends to enable Opus.
+When Android routes audio to Bluetooth headphones, BlueDuplex uses 48 kHz stereo Opus at 48 kbit/s. Congestion first reduces this to 40 kbit/s and can then trigger mono protection. The receiver displays the active codec and bitrate. Upgrade both ends to enable Opus.
 
 ### Background reception
 
-Android receiver 1.7 shows a one-time task-lock guide when you first start listening. Open Recents, long-press the APC Receiver card or open its menu, then tap the padlock if available. Tap **Got it** to dismiss the guide or **Background settings** to read it again. If screen-off playback frequently disconnects, use **Request exemption** to open the system battery optimization prompt. You can skip it and keep listening. Some phones also offer unrestricted battery use under **App info** and a recent-apps lock to protect against Clear all.
+The Android receiver shows a one-time task-lock guide when you first start listening. Open Recents, long-press the BlueDuplex card or open its menu, then tap the padlock if available. Tap **Done** to dismiss the guide or **Background settings** to read it again. If screen-off playback frequently disconnects, use **Request exemption** to open the system battery optimization prompt. You can skip it and keep listening. Some phones also offer unrestricted battery use under **App info** and a recent-apps lock to protect against Clear all.
 
-If Android reclaims the process, the current audio stream closes. When Android restarts the foreground service, the receiver listens for the same PC. Select **Send PC audio to Android** again on the PC. After explicitly stopping the receiver or force-stopping the app, tap **Listen** on the phone to start a new session.
+If Android reclaims the process, the current audio stream closes. When Android restarts the foreground service, the receiver listens for the same PC. Select **Connect Android → Send** again on the PC. After explicitly stopping the receiver or force-stopping the app, tap **Listen** on the phone to start a new session.
 
 ## Phone → PC
 
@@ -27,8 +27,8 @@ Pair the source, left-click the tray icon and select it. This direction uses Win
 
 ## Build
 
-* **Windows x64** — Install Visual Studio 2022 or newer with the C++ desktop workload, Windows SDK 10.0.22621 or newer, CMake, Ninja, and Python 3. Use an **x64 Developer PowerShell** and run `.\build-windows.ps1`. The executable is written to `build/AudioPlaybackConnector64.exe`. The script downloads and verifies pinned WIL headers and libopus 1.6.1 at build time. The encoder is statically linked into the executable.
-* **Android** — Set `JAVA_HOME` to a JDK 17 installation and `ANDROID_HOME` to an Android SDK containing `platforms;android-35` and `build-tools;35.0.0`. Run `python android/build.py`. Sign `android/build/APC-Receiver-unsigned.apk` with Android SDK `apksigner sign --ks YOUR_KEYSTORE --out APC-Receiver.apk android/build/APC-Receiver-unsigned.apk` and check it with `apksigner verify --verbose APC-Receiver.apk`. Subsequent releases of the same Android app must use the same signing identity.
+* **Windows x64** — Install Visual Studio 2022 or newer with the C++ desktop workload, Windows SDK 10.0.22621 or newer, CMake, Ninja, and Python 3. Use an **x64 Developer PowerShell** and run `.\build-windows.ps1`. The executable is written to `build/BlueDuplex.exe`. The script downloads and verifies pinned WIL headers and libopus 1.6.1 at build time. The encoder is statically linked into the executable.
+* **Android** — Set `JAVA_HOME` to a JDK 17 installation and `ANDROID_HOME` to an Android SDK containing `platforms;android-35` and `build-tools;35.0.0`. Run `python android/build.py`. Sign `android/build/BlueDuplex-unsigned.apk` with Android SDK `apksigner sign --ks YOUR_KEYSTORE --out BlueDuplex.apk android/build/BlueDuplex-unsigned.apk` and check it with `apksigner verify --verbose BlueDuplex.apk`. Subsequent releases of the same Android app must use the same signing identity.
 
 ## Audio transport
 

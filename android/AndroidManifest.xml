@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.audioplaybackconnector.receiver" android:versionCode="8" android:versionName="1.7">
+    package="org.audioplaybackconnector.receiver" android:versionCode="9" android:versionName="2.0.0">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
     <uses-feature android:name="android.hardware.bluetooth" android:required="true"/>
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>
@@ -7,7 +7,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
-    <application android:label="APC Receiver" android:allowBackup="false" android:theme="@android:style/Theme.Material.Light">
+    <application android:label="BlueDuplex" android:icon="@mipmap/bridge" android:roundIcon="@mipmap/bridge" android:allowBackup="false" android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name=".ReceiverActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>

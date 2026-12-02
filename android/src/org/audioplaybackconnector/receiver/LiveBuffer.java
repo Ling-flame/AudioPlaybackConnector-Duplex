@@ -67,13 +67,20 @@ final class LiveBuffer {
         return true;
     }
 
-    synchronized String report() {
+    static final class Stats {
+        final long wire, audio, gap, decodeGap;
+        final int dropped;
+        Stats(long wire, long audio, long gap, long decodeGap, int dropped) {
+            this.wire = wire; this.audio = audio; this.gap = gap;
+            this.decodeGap = decodeGap; this.dropped = dropped;
+        }
+    }
+
+    synchronized Stats report() {
         long now = System.nanoTime();
-        long blocksPerSecond = Math.round(arrivals * 1e9 / Math.max(1L, now - lastReport));
-        long wireRate = Math.round(wireMillis * 1e8 / Math.max(1L, now - lastReport));
-        String value = "wire " + wireRate + "/100 · gap " + TimeUnit.NANOSECONDS.toMillis(longestWireGap) +
-            " ms · audio " + blocksPerSecond + "/100 · max gap " + TimeUnit.NANOSECONDS.toMillis(longestGap) +
-            " ms · dropped " + dropped;
+        long elapsed = Math.max(1L, now - lastReport);
+        Stats value = new Stats(Math.round(wireMillis * 1e8 / elapsed), Math.round(arrivals * 1e9 / elapsed),
+                TimeUnit.NANOSECONDS.toMillis(longestWireGap), TimeUnit.NANOSECONDS.toMillis(longestGap), dropped);
         longestGap = 0;
         longestWireGap = 0;
         wireMillis = 0;

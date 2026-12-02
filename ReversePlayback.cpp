@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstdint>
 #include <thread>
+#include <system_error>
 #include <vector>
 #include "ReversePlayback.h"
 #include "LiveAudio.h"
@@ -228,7 +229,7 @@ public:
     }
 };
 
-void Capture(SOCKET socket) {
+void Capture(SOCKET socket, HWND ui = nullptr) {
     ComPtr<IMMDeviceEnumerator> enumerator;
     ComPtr<IMMDevice> endpoint;
     ComPtr<IAudioClient> client;
@@ -268,7 +269,14 @@ void Capture(SOCKET socket) {
     LiveSender sender(stream == Stream::autoRoute);
     bool lastCompact = false;
     std::vector<char> encoded;
+    unsigned lastFormat = 0;
     while (!stopping) {
+        unsigned format = !live ? 1 : !sender.headphoneMode() ? 2 : !sender.musicMode() ? 3 :
+            (sender.opusMode() ? 6 : 4) + (sender.bitrate() == 40);
+        if (ui && format != lastFormat) {
+            PostMessageW(ui, WM_REVERSE_FORMAT, format, 0);
+            lastFormat = format;
+        }
         DWORD wantedRate = sender.opusMode() ? 48000 : (live ? apc2::rate : rate);
         if (sampleRate != wantedRate) {
             try {
@@ -415,7 +423,7 @@ SOCKADDR_BTH ResolvePeer(BTH_ADDR phone) {
     }
 }
 
-void Stream(BTH_ADDR phone) {
+void Stream(BTH_ADDR phone, HWND ui) {
     Socket socket{::socket(AF_BTH, SOCK_STREAM, BTHPROTO_RFCOMM)};
     if (socket.value == INVALID_SOCKET) SocketError(WSAGetLastError());
     ULONG on = 1;
@@ -428,11 +436,13 @@ void Stream(BTH_ADDR phone) {
         if (error != WSAEWOULDBLOCK && error != WSAEINPROGRESS) SocketError(error);
         WaitWritable(socket.value, 15000);
     }
-    Capture(socket.value);
+    Capture(socket.value, ui);
 }
 // Enumerate Classic Bluetooth pairing records without a discovery inquiry. A
 // paired phone can accept RFCOMM connections while it is not discoverable.
-BTH_ADDR ChoosePhone(HWND owner) {
+}
+
+std::vector<ReversePeer> PairedReceivers() {
     BLUETOOTH_DEVICE_SEARCH_PARAMS search{sizeof(search)};
     search.fReturnAuthenticated = TRUE;
     search.fReturnRemembered = TRUE;
@@ -448,51 +458,23 @@ BTH_ADDR ChoosePhone(HWND owner) {
         error = GetLastError();
         BluetoothFindDeviceClose(handle);
     }
-    if (error != ERROR_NO_MORE_ITEMS && error != ERROR_SUCCESS) Check(HRESULT_FROM_WIN32(error));
+    if (error != ERROR_NO_MORE_ITEMS && error != ERROR_SUCCESS) throw std::system_error(error, std::system_category());
 
     std::stable_sort(paired.begin(), paired.end(), [](const auto& a, const auto& b) {
         return static_cast<bool>(a.fConnected) > static_cast<bool>(b.fConnected);
     });
-    std::vector<std::wstring> labels;
-    std::vector<TASKDIALOG_BUTTON> buttons;
-    labels.reserve(paired.size());
-    for (auto const& item : paired) {
+    std::vector<ReversePeer> devices;
+    for (const auto& item : paired) {
         wchar_t address[20];
         auto b = item.Address.rgBytes;
         swprintf_s(address, L"%02X:%02X:%02X:%02X:%02X:%02X", b[5], b[4], b[3], b[2], b[1], b[0]);
-        labels.push_back(std::wstring(item.szName) + L"\n" + address);
-        buttons.push_back({100 + static_cast<int>(buttons.size()), labels.back().c_str()});
+        devices.push_back({item.Address.ullLong, item.szName, address});
     }
-    const bool chinese = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
-    TASKDIALOGCONFIG ui{sizeof(ui)};
-    ui.hwndParent = owner;
-    ui.pszWindowTitle = L"AudioPlaybackConnector";
-    ui.pszMainInstruction = chinese ? L"选择运行 APC Receiver 的手机" : L"Choose the phone running APC Receiver";
-    if (paired.empty()) ui.pszContent = chinese ? L"未找到已配对设备。请先在 Windows 蓝牙设置中配对手机。" :
-        L"No paired devices found. Pair the phone in Windows Bluetooth settings first.";
-    ui.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT;
-    ui.dwCommonButtons = TDCBF_CANCEL_BUTTON;
-    ui.cButtons = static_cast<UINT>(buttons.size());
-    ui.pButtons = buttons.data();
-    int selected = IDCANCEL;
-    Check(TaskDialogIndirect(&ui, &selected, nullptr, nullptr));
-    if (selected < 100 || static_cast<size_t>(selected - 100) >= paired.size()) return 0;
-    return paired[selected - 100].Address.ullLong;
+    return devices;
 }
 
-}
-
-bool StartReversePlayback(HWND owner) {
-    if (worker.joinable()) return false;
-    BTH_ADDR phone = 0;
-    try { phone = ChoosePhone(owner); }
-    catch (HRESULT hr) {
-        wchar_t message[128];
-        swprintf_s(message, L"Could not list paired Bluetooth devices (0x%08X).", static_cast<unsigned>(hr));
-        MessageBoxW(owner, message, L"AudioPlaybackConnector", MB_OK | MB_ICONWARNING);
-        return false;
-    }
-    if (!phone) return false;
+bool StartReversePlayback(HWND owner, unsigned long long phone) {
+    if (worker.joinable() || !phone) return false;
     stopping = false;
     worker = std::thread([owner, phone] {
         HRESULT result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -501,7 +483,7 @@ bool StartReversePlayback(HWND owner) {
             int error = WSAStartup(MAKEWORD(2, 2), &data);
             result = HRESULT_FROM_WIN32(error);
             if (!error) {
-                try { Stream(phone); }
+                try { Stream(phone, owner); }
                 catch (HRESULT hr) { result = hr; }
                 catch (...) { result = E_FAIL; }
                 WSACleanup();

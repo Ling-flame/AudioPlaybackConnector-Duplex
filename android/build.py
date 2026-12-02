@@ -30,8 +30,10 @@ with tempfile.TemporaryDirectory() as tmp:
     run(java / ("java" + exe), "-cp", tools / "lib" / "d8.jar", "com.android.tools.r8.D8",
         "--min-api", "26", "--lib", platform, "--output", work, work / "classes.jar")
     apk = work / "base.apk"
-    run(tools / ("aapt2" + exe), "link", "-I", platform, "--manifest", root / "AndroidManifest.xml", "-o", apk)
+    compiled = work / "res.zip"
+    run(tools / ("aapt2" + exe), "compile", "--dir", root / "res", "-o", compiled)
+    run(tools / ("aapt2" + exe), "link", compiled, "-I", platform, "--manifest", root / "AndroidManifest.xml", "-o", apk)
     with zipfile.ZipFile(apk, "a", compression=zipfile.ZIP_DEFLATED) as package:
         package.write(work / "classes.dex", "classes.dex")
-    run(tools / ("zipalign" + exe), "-f", "4", apk, out / "APC-Receiver-unsigned.apk")
-print(out / "APC-Receiver-unsigned.apk")
+    run(tools / ("zipalign" + exe), "-f", "4", apk, out / "BlueDuplex-unsigned.apk")
+print(out / "BlueDuplex-unsigned.apk")

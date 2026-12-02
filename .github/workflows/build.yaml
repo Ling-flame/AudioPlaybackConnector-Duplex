@@ -18,7 +18,7 @@ jobs:
         with:
           name: Windows-x64
           path: |
-            build/AudioPlaybackConnector64.exe
+            build/BlueDuplex.exe
             build/THIRD-PARTY-NOTICES.txt
   android:
     runs-on: ubuntu-latest
@@ -37,4 +37,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Android-unsigned
-          path: android/build/APC-Receiver-unsigned.apk
+          path: android/build/BlueDuplex-unsigned.apk

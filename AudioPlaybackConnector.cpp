@@ -2,14 +2,16 @@
 #include "AudioPlaybackConnector.h"
 #include "ReversePlayback.h"
 
-static MenuFlyoutItem reverseItem{ nullptr };
+static unsigned reverseFormat = 0;
+static unsigned long long reversePeer = 0;
 static bool reverseActive = false;
 
 LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
 void SetupFlyout();
 void SetupMenu();
-winrt::fire_and_forget ConnectDevice(DevicePicker, std::wstring);
-void SetupDevicePicker();
+winrt::fire_and_forget ConnectDevice(std::wstring);
+void SelectDevice(DeviceInformation const&);
+
 void SetupSvgIcon();
 void UpdateNotifyIcon();
 
@@ -39,6 +41,8 @@ struct WindowThread
 	bool await_resume() const noexcept { return queued; }
 };
 
+#include "ConnectionPanel.hpp"
+
 void Trace(wchar_t const* message)
 {
 	if (!_wgetenv(L"APC_TRACE")) return;
@@ -65,7 +69,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 
 	g_hInst = hInstance;
 
-	winrt::init_apartment();
+	winrt::init_apartment(winrt::apartment_type::single_threaded);
+	LoadTranslateData();
 
 	bool supported = false;
 	try
@@ -82,7 +87,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 	}
 	if (!supported)
 	{
-		TaskDialog(nullptr, nullptr, _(L"Unsupported Operating System"), nullptr, _(L"AudioPlaybackConnector is not supported on this operating system version."), TDCBF_OK_BUTTON, TD_ERROR_ICON, nullptr);
+		TaskDialog(nullptr, nullptr, _(L"Unsupported Operating System"), nullptr, UI(L"此版本的 Windows 不支持 BlueDuplex。", L"BlueDuplex requires Windows 10 version 2004 or newer."), TDCBF_OK_BUTTON, TD_ERROR_ICON, nullptr);
 		return EXIT_FAILURE;
 	}
 
@@ -103,6 +108,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 	FAIL_FAST_LAST_ERROR_IF_NULL(g_hWnd);
 	FAIL_FAST_IF_WIN32_BOOL_FALSE(SetLayeredWindowAttributes(g_hWnd, 0, 0, LWA_ALPHA));
 
+	auto xamlManager = WindowsXamlManager::InitializeForCurrentThread();
 	DesktopWindowXamlSource desktopSource;
 	auto desktopSourceNative2 = desktopSource.as<IDesktopWindowXamlSourceNative2>();
 	winrt::check_hresult(desktopSourceNative2->AttachToWindow(g_hWnd));
@@ -116,11 +122,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 	Trace(g_reconnect ? L"Loaded reconnect settings" : L"No reconnect");
 	SetupFlyout();
 	SetupMenu();
-	SetupDevicePicker();
+
 	SetupSvgIcon();
 
 	g_nid.hWnd = g_niid.hWnd = g_hWnd;
-	wcscpy_s(g_nid.szTip, _(L"AudioPlaybackConnector"));
+	wcscpy_s(g_nid.szTip, L"BlueDuplex");
 	UpdateNotifyIcon();
 
 	WM_TASKBAR_CREATED = RegisterWindowMessageW(L"TaskbarCreated");
@@ -132,7 +138,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 	while (GetMessageW(&msg, nullptr, 0, 0))
 	{
 		BOOL processed = FALSE;
-		winrt::check_hresult(desktopSourceNative2->PreTranslateMessage(&msg, &processed));
+		if (panelSource) panelSource.as<IDesktopWindowXamlSourceNative2>()->PreTranslateMessage(&msg, &processed);
+		if (!processed) winrt::check_hresult(desktopSourceNative2->PreTranslateMessage(&msg, &processed));
 		if (!processed)
 		{
 			TranslateMessage(&msg);
@@ -140,7 +147,17 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 		}
 	}
 
-	return static_cast<int>(msg.wParam);
+    if (panelSource) {
+        panelSource.Content(nullptr);
+        panelRows = nullptr; panelTitle = nullptr; panelSubtitle = nullptr; panelMessage = nullptr; panelSwitch = nullptr;
+        panelSource.Close(); panelSource = nullptr;
+    }
+    if (panelWindow) DestroyWindow(panelWindow);
+    desktopSource.Content(nullptr);
+    g_xamlMenu = nullptr; g_xamlFlyout = nullptr; g_xamlCanvas = nullptr;
+    desktopSource.Close();
+    xamlManager.Close();
+    return static_cast<int>(msg.wParam);
 }
 
 LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
@@ -159,15 +176,21 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 			callback();
 		}
 		break;
-	case WM_REVERSE_DONE:
+	case WM_REVERSE_FORMAT:
+        reverseFormat = static_cast<unsigned>(wParam);
+        RefreshPanel();
+        break;
+    case WM_REVERSE_DONE:
 		JoinReversePlayback();
 		reverseActive = false;
-		reverseItem.Text(_(L"Send PC audio to Android"));
+		reversePeer = 0;
+        reverseFormat = 0;
+        RefreshPanel();
 		if (FAILED(static_cast<HRESULT>(lParam)))
 		{
 			wchar_t message[240];
-			swprintf_s(message, L"Open APC Receiver on your phone, choose this PC, then try again.\nWindows error 0x%08X", static_cast<unsigned>(lParam));
-			MessageBoxW(hWnd, message, L"AudioPlaybackConnector", MB_OK | MB_ICONWARNING);
+			swprintf_s(message, L"Open BlueDuplex on your phone, choose this PC, then try again.\nWindows error 0x%08X", static_cast<unsigned>(lParam));
+			MessageBoxW(hWnd, message, L"BlueDuplex", MB_OK | MB_ICONWARNING);
 		}
 		break;
 	case WM_DESTROY:
@@ -181,7 +204,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 				auto const& session = entry.second;
 				session->RestoreCapture(entry.first);
 				if (session->connection) session->connection.Close();
-				g_devicePicker.SetDisplayStatus(session->device, {}, DevicePickerDisplayStatusOptions::None);
+
 			}
 		}
 		Shell_NotifyIconW(NIM_DELETE, &g_nid);
@@ -199,27 +222,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 		case NIN_SELECT:
 		case NIN_KEYSELECT:
 		{
-			using namespace winrt::Windows::UI::Popups;
-
-			RECT iconRect;
-			auto hr = Shell_NotifyIconGetRect(&g_niid, &iconRect);
-			if (FAILED(hr))
-			{
-				LOG_HR(hr);
-				break;
-			}
-
-			auto dpi = GetDpiForWindow(hWnd);
-			Rect rect = {
-				static_cast<float>(iconRect.left * USER_DEFAULT_SCREEN_DPI / dpi),
-				static_cast<float>(iconRect.top * USER_DEFAULT_SCREEN_DPI / dpi),
-				static_cast<float>((iconRect.right - iconRect.left) * USER_DEFAULT_SCREEN_DPI / dpi),
-				static_cast<float>((iconRect.bottom - iconRect.top) * USER_DEFAULT_SCREEN_DPI / dpi)
-			};
-
-			SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), SWP_HIDEWINDOW);
-			SetForegroundWindow(hWnd);
-			g_devicePicker.Show(rect, Placement::Above);
+			ShowConnectionPanel();
 		}
 		break;
 		case WM_RBUTTONUP: // Menu activated by mouse click
@@ -250,7 +253,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 		{
 			for (const auto& i : g_lastDevices)
 			{
-				ConnectDevice(g_devicePicker, i);
+				ConnectDevice(i);
 			}
 			g_lastDevices.clear();
 		}
@@ -315,7 +318,7 @@ void SetupMenu()
 	exitItem.Text(_(L"Exit"));
 	exitItem.Icon(closeIcon);
 	exitItem.Click([](const auto&, const auto&) {
-		if (g_audioPlaybackConnections.size() == 0)
+		if (g_audioPlaybackConnections.empty() && !reverseActive)
 		{
 			PostMessageW(g_hWnd, WM_CLOSE, 0, 0);
 			return;
@@ -339,14 +342,6 @@ void SetupMenu()
 	});
 
 	MenuFlyout menu;
-	reverseItem = MenuFlyoutItem();
-	reverseItem.Text(_(L"Send PC audio to Android"));
-	reverseItem.Click([](auto const&, auto const&) {
-		if (reverseActive) { StopReversePlayback(); return; }
-		reverseActive = StartReversePlayback(g_hWnd);
-		if (reverseActive) reverseItem.Text(_(L"Stop sending PC audio"));
-	});
-	menu.Items().Append(reverseItem);
 	menu.Items().Append(settingsItem);
 	menu.Items().Append(exitItem);
 	menu.Opened([](const auto& sender, const auto&) {
@@ -409,7 +404,7 @@ winrt::fire_and_forget OpenSession(std::wstring id, Session session)
 	auto delay = std::chrono::seconds(2);
 	for (;;)
 	{
-		g_devicePicker.SetDisplayStatus(session->device, _(L"Connecting"), DevicePickerDisplayStatusOptions::ShowProgress | DevicePickerDisplayStatusOptions::ShowDisconnectButton);
+		RefreshPanel();
 		if (session->wasOpened)
 		{
 			session->RestoreCapture(id);
@@ -471,7 +466,8 @@ winrt::fire_and_forget OpenSession(std::wstring id, Session session)
 		{
 			g_audioPlaybackConnections.erase(id);
 			if (session->connection) session->connection.Close();
-			g_devicePicker.SetDisplayStatus(session->device, error.empty() ? _(L"Unknown error") : error, DevicePickerDisplayStatusOptions::ShowRetryButton);
+			panelError = error.empty() ? _(L"Unknown error") : error;
+            RefreshPanel();
 			co_return;
 		}
 	}
@@ -479,7 +475,7 @@ winrt::fire_and_forget OpenSession(std::wstring id, Session session)
 	session->wasOpened = true;
 	session->opening = false;
 	RecoverCapture(id, session, session->connection);
-	g_devicePicker.SetDisplayStatus(session->device, _(L"Connected"), DevicePickerDisplayStatusOptions::ShowDisconnectButton);
+	RefreshPanel();
 }
 
 void SelectDevice(DeviceInformation const& device)
@@ -494,7 +490,7 @@ void SelectDevice(DeviceInformation const& device)
 	OpenSession(id, session);
 }
 
-winrt::fire_and_forget ConnectDevice(DevicePicker, std::wstring id)
+winrt::fire_and_forget ConnectDevice(std::wstring id)
 {
 	try
 	{
@@ -504,53 +500,22 @@ winrt::fire_and_forget ConnectDevice(DevicePicker, std::wstring id)
 	CATCH_LOG();
 }
 
-void SetupDevicePicker()
-{
-	g_devicePicker = DevicePicker();
-	winrt::check_hresult(g_devicePicker.as<IInitializeWithWindow>()->Initialize(g_hWnd));
-	g_devicePicker.Filter().SupportedDeviceSelectors().Append(AudioPlaybackConnection::GetDeviceSelector());
-	g_devicePicker.DevicePickerDismissed([](const auto&, const auto&) {
-		SetWindowPos(g_hWnd, nullptr, 0, 0, 0, 0, SWP_NOZORDER | SWP_HIDEWINDOW);
-	});
-	g_devicePicker.DeviceSelected([](const auto&, const auto& args) {
-		PostToWindow([device = args.SelectedDevice()] { SelectDevice(device); });
-	});
-	g_devicePicker.DisconnectButtonClicked([](const auto&, const auto& args) {
-		PostToWindow([device = args.Device()] {
-			auto entry = g_audioPlaybackConnections.extract(std::wstring(device.Id()));
-			if (entry) entry.mapped()->RestoreCapture(entry.key());
-			if (entry && entry.mapped()->connection) entry.mapped()->connection.Close();
-			g_devicePicker.SetDisplayStatus(device, {}, DevicePickerDisplayStatusOptions::None);
-		});
-	});
-}
-
 void SetupSvgIcon()
 {
-	auto hRes = FindResourceW(g_hInst, MAKEINTRESOURCEW(1), L"SVG");
-	FAIL_FAST_LAST_ERROR_IF_NULL(hRes);
-
-	auto size = SizeofResource(g_hInst, hRes);
-	FAIL_FAST_LAST_ERROR_IF(size == 0);
-
-	auto hResData = LoadResource(g_hInst, hRes);
-	FAIL_FAST_LAST_ERROR_IF_NULL(hResData);
-
-	auto svgData = reinterpret_cast<const char*>(LockResource(hResData));
-	FAIL_FAST_IF_NULL_ALLOC(svgData);
-
-	const std::string_view svg(svgData, size);
-	const int width = GetSystemMetrics(SM_CXSMICON), height = GetSystemMetrics(SM_CYSMICON);
-
-	g_hIconLight = SvgTohIcon(svg, width, height, { 0, 0, 0, 1 });
-	g_hIconDark = SvgTohIcon(svg, width, height, { 1, 1, 1, 1 });
+	int size = GetSystemMetrics(SM_CXSMICON);
+    auto icon = [size](int id) {
+        return static_cast<HICON>(LoadImageW(g_hInst,MAKEINTRESOURCEW(id),IMAGE_ICON,size,size,LR_SHARED));
+    };
+    g_hIconLight = icon(202);
+    g_hIconDark = icon(201);
+    g_hIconActive = icon(203);
 }
 
 void UpdateNotifyIcon()
 {
 	DWORD value = 0, cbValue = sizeof(value);
 	LOG_IF_WIN32_ERROR(RegGetValueW(HKEY_CURRENT_USER, LR"(Software\Microsoft\Windows\CurrentVersion\Themes\Personalize)", L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &value, &cbValue));
-	g_nid.hIcon = value != 0 ? g_hIconLight : g_hIconDark;
+	g_nid.hIcon = (reverseFormat || ReceivingAudio()) ? g_hIconActive : value != 0 ? g_hIconLight : g_hIconDark;
 
 	if (!Shell_NotifyIconW(NIM_MODIFY, &g_nid))
 	{
